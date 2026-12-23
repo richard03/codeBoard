@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/tech.php';
+require_once __DIR__ . '/calls.php';
 
 /*
  * Static analysis of a checked-out repository.
@@ -82,6 +83,11 @@ final class AnCtx {
     public array $dartPkgs = [];       // name → dir
     public array $cByBase = [];        // basename → [file index...]
     public array $declNs = [];         // file index → namespace / package (php, jvm, cs)
+    // Call graph (calls.php)
+    public array $fns = [];            // [file, name, class|null, line, lines]
+    public array $fnByName = [];       // name → [fn id]
+    public array $rawCalls = [];       // fn id → [[name, receiver]]
+    public int $rawCallCount = 0;
 
     public function edge(int $from, int|string $to): void {
         if ($to === $from) return;
@@ -139,7 +145,7 @@ function analyze_repo(string $root, array $meta = []): array {
 
     // Pass 2: imports.
     foreach ($ctx->files as $i => $f) {
-        if (in_array($f['lang'], ['shell', 'sql', 'lua', 'elixir', 'groovy'], true)) continue;
+        if (in_array($f['lang'], ['shell', 'sql', 'lua', 'elixir'], true)) continue;
         $src = an_read($ctx->root . '/' . $f['path']);
         try {
             match ($f['lang']) {
@@ -159,6 +165,11 @@ function analyze_repo(string $root, array $meta = []): array {
         } catch (Throwable $e) {
             // A pathological file must not break the whole analysis.
         }
+        try { cg_collect($ctx, $i, $f['lang'], $src); } catch (Throwable $e) { /* same */ }
+    }
+    [$functions, $calls] = cg_resolve($ctx);
+    if (count($ctx->fns) >= CG_MAX_FUNCTIONS || $ctx->rawCallCount >= CG_MAX_RAW_CALLS) {
+        $warnings[] = 'Graf volání je neúplný: repozitář má příliš mnoho funkcí nebo volání.';
     }
 
     $edges = [];
@@ -178,7 +189,7 @@ function analyze_repo(string $root, array $meta = []): array {
 
     uasort($langStats, fn($a, $b) => $b['lines'] <=> $a['lines']);
     return [
-        'version' => 1,
+        'version' => 2,
         'repo' => $meta,
         'stats' => [
             'files' => count($all),
@@ -186,12 +197,16 @@ function analyze_repo(string $root, array $meta = []): array {
             'lines' => array_sum(array_column($langStats, 'lines')),
             'languages' => $langStats,
             'edges' => count($edges),
+            'functions' => count($functions),
+            'calls' => count($calls),
             'seconds' => round(microtime(true) - $t0, 2),
         ],
         'tech' => tech_detect($ctx->root, $all),
         'files' => $ctx->files,
         'edges' => $edges,
         'externals' => $externals,
+        'functions' => $functions,
+        'calls' => $calls,
         'warnings' => $warnings,
     ];
 }

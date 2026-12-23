@@ -42,6 +42,8 @@ body:not(.has-data) .needs-data { display: none !important; }
 .node.ext.selected .card { stroke: var(--accent); stroke-dasharray: none; }
 .node.file .card { fill: #fff; }
 .node.test .card { fill: #fdf2f8; }
+.node .fn-glyph { font: italic 600 14px Georgia, serif; pointer-events: none; }
+.node.fn .card { fill: #fff; }
 
 .group .box { fill: rgba(255,255,255,.62); stroke: #cbd5e1; stroke-width: 1.25; }
 .group.depth-odd .box { fill: rgba(241,245,249,.7); }
@@ -157,6 +159,14 @@ body:not(.has-data) .needs-data { display: none !important; }
 }
 #repo-branch { font-family: var(--mono); max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
 #menubar .doc-btn { margin-left: 6px; flex: none; }
+.seg { display: flex; padding: 2px; border-radius: 8px; background: var(--hover); gap: 2px; }
+.seg-btn {
+  height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent;
+  font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+.seg-btn:hover { color: var(--text); }
+.seg-btn.on { background: #fff; color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+body.mode-calls .deps-only { display: none !important; }
 
 /* ---------- Sidebar ---------- */
 #sidebar {
@@ -219,6 +229,7 @@ body:not(.has-data) .needs-data { display: none !important; }
 #legend-body .lg i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 #legend-body .lg svg { width: 26px; height: 10px; flex: none; }
 #legend-body .full { grid-column: 1 / -1; }
+#legend-body .hint-small { display: block; font-size: 10.5px; color: var(--muted); line-height: 1.4; margin-top: 2px; }
 
 /* ---------- Inspector ---------- */
 #inspector {

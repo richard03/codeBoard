@@ -23,6 +23,9 @@ const searchInput = $('#search');
 const startDialog = $('#start-dialog');
 
 const analysisId = (location.pathname.match(/^\/r\/([A-Za-z0-9]{12})/) || [])[1] || null;
+/** "deps": modules and their imports; "calls": functions and which one calls which. */
+let mode = new URLSearchParams(location.search).get('v') === 'calls' ? 'calls' : 'deps';
+const CALLS = () => mode === 'calls';
 
 /* ---------- Constants: languages, roles ---------- */
 const LANGS = {
@@ -72,7 +75,8 @@ let selected = null;          // node id or 'e:<a>|<b>'
 let hovered = null;
 let vis = { edges: [], rep: new Map() };   // what is currently drawn
 let view = { x: 340, y: 90, k: 1 };
-const prefs = Object.assign({ tests: false, ext: false, isolated: true, grid: true }, JSON.parse(localStorage.getItem('cb-prefs') || '{}'));
+const prefs = Object.assign({ tests: false, ext: false, isolated: true, isolatedCalls: false, grid: true }, JSON.parse(localStorage.getItem('cb-prefs') || '{}'));
+const showIsolated = () => CALLS() ? prefs.isolatedCalls : prefs.isolated;
 const savePrefs = () => localStorage.setItem('cb-prefs', JSON.stringify(prefs));
 
 /* ---------- Helpers ---------- */
@@ -99,6 +103,9 @@ const plural = (n, one, few, many) => `${fmt(n)} ${n === 1 ? one : n >= 2 && n <
 const filesLabel = n => plural(n, 'soubor', 'soubory', 'souborů');
 const linesLabel = n => plural(n, 'řádek', 'řádky', 'řádků');
 const importsLabel = n => plural(n, 'import', 'importy', 'importů');
+const callsLabel = n => plural(n, 'volání', 'volání', 'volání');
+const edgeLabel = n => CALLS() ? callsLabel(n) : importsLabel(n);
+const fnsLabel = n => plural(n, 'funkce', 'funkce', 'funkcí');
 const measureCtx = document.createElement('canvas').getContext('2d');
 function textW(text, font) { measureCtx.font = font; return measureCtx.measureText(text).width; }
 function fitText(text, maxW, font) {
@@ -143,8 +150,11 @@ function buildModel() {
   root = mk('d:', 'dir', A.repo?.name || 'repo', null, { path: '' });
 
   const fileId = [];
+  const withFns = new Set();
+  if (CALLS()) for (const fn of A.functions || []) withFns.add(fn[0]);
   A.files.forEach((f, i) => {
     if (f.test && !prefs.tests) return;
+    if (CALLS() && !withFns.has(i)) return;
     const parts = f.path.split('/');
     let cur = root;
     for (let k = 0; k < parts.length - 1; k++) {
@@ -156,9 +166,27 @@ function buildModel() {
     fileId[i] = fn.id;
   });
 
-  // Edges between files (and Go-style edges to package directories).
   const agg = new Map();
-  for (const [from, to, n] of A.edges) {
+  if (CALLS()) {
+    // Functions inside files (and classes); edges are calls between them.
+    (A.functions || []).forEach(([fi, name, cls, line, lines], k) => {
+      const file = nodes.get(fileId[fi]);
+      if (!file) return;
+      let parent = file;
+      if (cls) {
+        const cid = `c:${fi}:${cls}`;
+        parent = nodes.get(cid) || mk(cid, 'cls', cls, file, { path: file.path, lang: file.lang, test: file.test });
+      }
+      const label = name === '‹modul›' ? '‹modul›' : name + '()';
+      mk('m:' + k, 'fn', label, parent, { path: file.path, line, fnLines: lines, cls, fname: name, lang: file.lang, test: file.test });
+    });
+    for (const [a, b, n] of A.calls || []) {
+      if (!nodes.has('m:' + a) || !nodes.has('m:' + b)) continue;
+      agg.set('m:' + a + '|m:' + b, n);
+    }
+  }
+  // Edges between files (and Go-style edges to package directories).
+  for (const [from, to, n] of CALLS() ? [] : A.edges) {
     const a = fileId[from];
     const b = typeof to === 'number' ? fileId[to] : (nodes.has('d:' + to) ? 'd:' + to : null);
     if (!a || !b || a === b) continue;
@@ -168,7 +196,7 @@ function buildModel() {
 
   // External packages: the most used ones get their own node, the rest share one.
   fileExt = new Map();
-  if (A.externals?.length) {
+  if (A.externals?.length && !CALLS()) {
     const xr = mk('x:', 'extroot', 'Externí knihovny', root, { path: '' });
     const TOP = 60;
     let other = null;
@@ -192,10 +220,16 @@ function buildModel() {
 
   // Totals bottom-up, then fold chains of single directories ("src/main/java/com/acme" → one node).
   (function total(n) {
-    if (n.kind === 'file' || n.kind === 'ext') { if (n.kind === 'ext') n.files = 0; return; }
+    n.fns = 0;
+    if (n.kind === 'ext') { n.files = 0; return; }
+    if (n.kind === 'fn') { n.fns = 1; n.lines = n.fnLines; return; }
+    if (n.kind === 'file' || n.kind === 'cls') {
+      for (const c of n.children) { total(c); n.fns += c.fns; if (n.kind === 'cls') n.lines += c.lines; }
+      return;
+    }
     for (const c of n.children) {
       total(c);
-      n.files += c.files; n.lines += c.lines;
+      n.files += c.files; n.lines += c.lines; n.fns += c.fns;
       for (const l in c.langs) n.langs[l] = (n.langs[l] || 0) + c.langs[l];
     }
   })(root);
@@ -234,10 +268,16 @@ function buildModel() {
   }
   for (const n of [...nodes.values()].sort((a, b) => a.depth - b.depth)) n.depth = n.parent ? nodes.get(n.parent).depth + 1 : 0;
 }
-const kindRank = n => n.kind === 'extroot' ? 2 : n.kind === 'dir' ? 0 : 1;
+const kindRank = n => n.kind === 'extroot' ? 3 : n.kind === 'dir' ? 0 : n.kind === 'cls' ? 1 : 2;
+/** Nodes that can be expanded to show their content. */
+const isFolder = n => n.kind === 'dir' || n.kind === 'extroot' || ((n.kind === 'file' || n.kind === 'cls') && n.children.length > 0);
 
 function roleOf(n) {
   if (n.kind === 'ext' || n.kind === 'extroot') return 'ext';
+  if (n.kind === 'fn' || n.kind === 'cls') {
+    if (n.fname === '‹modul›') return 'entry';
+    return nodes.get(n.parent)?.role || 'none';
+  }
   if (n.kind === 'file') {
     if (n.test) return 'test';
     const base = n.name.replace(/\.[^.]+$/, '').toLowerCase();
@@ -253,7 +293,7 @@ function roleOf(n) {
   return 'none';
 }
 
-const isContainer = n => (n.kind === 'dir' || n.kind === 'extroot') && (n === root || expanded.has(n.id));
+const isContainer = n => isFolder(n) && (n === root || expanded.has(n.id));
 const isAncestor = (anc, id) => { for (let n = nodes.get(id); n; n = n.parent ? nodes.get(n.parent) : null) if (n.id === anc) return true; return false; };
 
 /** Default expansion: open the biggest directories while about 30 boxes stay visible. */
@@ -263,9 +303,10 @@ function autoExpand() {
   const LIMIT = 30;
   for (;;) {
     const cands = [];
-    (function walk(n) { for (const c of n.children) { if (c.kind !== 'dir') continue; if (expanded.has(c.id)) walk(c); else cands.push(c); } })(root);
-    cands.sort((a, b) => b.files - a.files);
-    const pick = cands.find(c => c.children.length === 1) || cands.find(c => count - 1 + c.children.length <= LIMIT && c.files > 1);
+    (function walk(n) { for (const c of n.children) { if (!isFolder(c) || c.kind === 'extroot') continue; if (expanded.has(c.id)) walk(c); else cands.push(c); } })(root);
+    const weight = c => CALLS() ? c.fns : c.files;
+    cands.sort((a, b) => weight(b) - weight(a));
+    const pick = cands.find(c => c.children.length === 1) || cands.find(c => count - 1 + c.children.length <= LIMIT && weight(c) > 1);
     if (!pick) break;
     expanded.add(pick.id);
     count += pick.children.length - 1;
@@ -301,20 +342,24 @@ const P = { pad: 22, head: 44, gapX: 28, gapY: 70, isoGap: 56 };
 const F_TITLE = `600 13px ${FONT}`, F_SUB = `400 11px ${FONT}`, F_FILE = `500 12.5px ${FONT}`;
 
 function leafSize(n) {
-  if (n.kind === 'file') return { w: clamp(textW(n.label, F_FILE) + 78, 150, 280), h: 42 };
+  if (n.kind === 'fn') return { w: clamp(textW(n.label, F_FILE) + 70, 120, 280), h: 36 };
+  if (n.kind === 'file' && !isFolder(n)) return { w: clamp(textW(n.label, F_FILE) + 78, 150, 280), h: 42 };
   if (n.kind === 'ext') return { w: clamp(textW(n.label, F_FILE) + 34, 110, 240), h: 34 };
   const sub = subLabel(n);
   return { w: clamp(Math.max(textW(n.label, F_TITLE) + 64, textW(sub, F_SUB) + 34), 170, 300), h: 64 };
 }
 function subLabel(n) {
   if (n.kind === 'extroot') return plural(n.children.length, 'balíček', 'balíčky', 'balíčků');
+  if (n.kind === 'cls') return plural(n.fns, 'metoda', 'metody', 'metod');
+  if (n.kind === 'file') return `${fnsLabel(n.fns)} · ${linesLabel(n.lines)}`;
+  if (CALLS()) return `${filesLabel(n.files)} · ${fnsLabel(n.fns)}`;
   return `${filesLabel(n.files)} · ${linesLabel(n.lines)}`;
 }
 
 function shownChildren(n) {
   return n.children.filter(c => {
     if (c.kind === 'extroot' && !prefs.ext) return false;
-    if (!prefs.isolated && !c.__connected) return false;
+    if (!showIsolated() && !c.__connected) return false;
     return true;
   });
 }
@@ -516,7 +561,16 @@ function drawLeaf(n) {
   if (n.test) cls.push('test');
   if (selected === n.id) cls.push('selected');
   const g = el('g', { class: cls.join(' '), 'data-id': n.id, transform: `translate(${n.x},${n.y})` }, layerNodes);
-  if (n.kind === 'file') {
+  if (n.kind === 'fn') {
+    el('rect', { class: 'card', width: n.w, height: n.h, rx: 8 }, g);
+    el('rect', { class: 'stripe', x: 0, y: 0, width: 4, height: n.h, rx: 2, fill: roleColor(n) }, g);
+    const glyph = el('text', { class: 'fn-glyph', x: 13, y: n.h / 2 + 4.5, fill: langColor(n.lang) }, g);
+    glyph.textContent = n.fname === '‹modul›' ? '▸' : 'ƒ';
+    const lines = el('text', { class: 'file-lines', x: n.w - 10, y: n.h / 2 + 4, 'text-anchor': 'end' }, g);
+    lines.textContent = 'ř. ' + n.line;
+    const t = el('text', { class: 'file-name', x: 28, y: n.h / 2 + 4.5 }, g);
+    t.textContent = fitText(n.label, n.w - 44 - textW(lines.textContent, `400 11px ${FONT}`), F_FILE);
+  } else if (n.kind === 'file' && !isFolder(n)) {
     el('rect', { class: 'card', width: n.w, height: n.h, rx: 8 }, g);
     el('rect', { class: 'stripe', x: 0, y: 0, width: 4, height: n.h, rx: 2, fill: roleColor(n) }, g);
     el('circle', { cx: 18, cy: n.h / 2, r: 4, fill: langColor(n.lang) }, g);
@@ -538,7 +592,7 @@ function drawLeaf(n) {
     const s = el('text', { class: 'sub', x: 16, y: 42 }, g);
     s.textContent = fitText(subLabel(n), n.w - 26, F_SUB);
     // language bar
-    if (n.kind === 'dir') {
+    if (n.kind === 'dir' || n.kind === 'file') {
       const total = n.lines || 1;
       let x = 16;
       const bw = n.w - 32;
@@ -771,12 +825,15 @@ svg.addEventListener('dblclick', ev => {
   const nodeEl = ev.target.closest?.('.node, .group .head');
   if (!nodeEl || ev.target.closest('[data-toggle]')) return;
   const n = nodes.get(nodeEl.dataset.id);
-  if (n && (n.kind === 'dir' || n.kind === 'extroot')) toggle(n.id);
+  if (n && isFolder(n)) toggle(n.id);
 });
 
 function showNodeTooltip(n, ev) {
   let html = `<b>${esc(n.kind === 'ext' ? n.label : (n.path || n.label))}</b>`;
   if (n.kind === 'ext') html += `<br><small>${esc(n.eco || 'externí')} · používá ${filesLabel(countUsers(n))}</small>`;
+  else if (n.kind === 'fn') html = `<b>${esc((n.cls ? n.cls + '.' : '') + n.label)}</b><br><small>${esc(n.path)}:${n.line} · ${linesLabel(n.lines)}</small>`;
+  else if (n.kind === 'cls') html += `<br><small>třída ${esc(n.label)} · ${subLabel(n)}${isContainer(n) ? '' : ' · dvojklik rozbalí'}</small>`;
+  else if (n.kind === 'file' && isFolder(n)) html += `<br><small>${subLabel(n)}${isContainer(n) ? '' : ' · dvojklik rozbalí'}</small>`;
   else if (n.kind === 'file') html += `<br><small>${langName(n.lang)} · ${linesLabel(n.lines)} · ${ROLES[n.role].name}</small>`;
   else if (n.kind === 'dir') html += `<br><small>${subLabel(n)} · ${ROLES[n.role].name}${isContainer(n) ? '' : ' · dvojklik rozbalí'}</small>`;
   showTooltip(html, ev);
@@ -785,7 +842,7 @@ function showEdgeTooltip(eid, ev) {
   const e = findEdge(eid);
   if (!e) return hideTooltip();
   const a = nodes.get(e.a), b = nodes.get(e.b);
-  showTooltip(`${esc(a.label)} → ${esc(b.label)}<br><small>${importsLabel(e.n)}${e.dir === 'up' ? ' · vede proti směru vrstev (cyklus)' : ''}</small>`, ev);
+  showTooltip(`${esc(a.label)} → ${esc(b.label)}<br><small>${edgeLabel(e.n)}${e.dir === 'up' ? (CALLS() ? ' · volání zpět nahoru (rekurze nebo cyklus)' : ' · vede proti směru vrstev (cyklus)') : ''}</small>`, ev);
 }
 function showTooltip(html, ev) {
   tooltip.innerHTML = html; tooltip.hidden = false;
@@ -834,7 +891,7 @@ function goTo(id) {
 }
 function expandLevel() {
   const cands = [];
-  (function walk(n) { for (const c of shownChildren(n)) { if (c.kind !== 'dir') continue; if (expanded.has(c.id)) walk(c); else cands.push(c); } })(root);
+  (function walk(n) { for (const c of shownChildren(n)) { if (!isFolder(c) || c.kind === 'extroot') continue; if (expanded.has(c.id)) walk(c); else cands.push(c); } })(root);
   if (!cands.length) return toast('Vše je rozbalené');
   cands.forEach(c => expanded.add(c.id));
   render();
@@ -851,7 +908,9 @@ const COMMANDS = {
   'export-json': () => download(`${fileBase()}.codeboard.json`, new Blob([JSON.stringify(A, null, 1)], { type: 'application/json' })),
   'toggle-tests': () => { prefs.tests = !prefs.tests; savePrefs(); rebuild(); toast(prefs.tests ? 'Testy zobrazeny' : 'Testy skryty'); },
   'toggle-ext': () => { prefs.ext = !prefs.ext; savePrefs(); render(); toast(prefs.ext ? 'Externí knihovny zobrazeny' : 'Externí knihovny skryty'); },
-  'toggle-isolated': () => { prefs.isolated = !prefs.isolated; savePrefs(); render(); },
+  'toggle-isolated': () => { if (CALLS()) prefs.isolatedCalls = !prefs.isolatedCalls; else prefs.isolated = !prefs.isolated; savePrefs(); render(); },
+  'mode-deps': () => setMode('deps'),
+  'mode-calls': () => setMode('calls'),
   'toggle-grid': () => { prefs.grid = !prefs.grid; savePrefs(); applyView(); },
   'expand-level': () => expandLevel(),
   'collapse-all': () => { expanded = new Set(); render(); zoomToFit(); },
@@ -861,8 +920,29 @@ const COMMANDS = {
 };
 function run(cmd) { closeMenus(); COMMANDS[cmd]?.(); syncChecks(); }
 function syncChecks() {
-  const on = { 'toggle-tests': prefs.tests, 'toggle-ext': prefs.ext, 'toggle-isolated': prefs.isolated, 'toggle-grid': prefs.grid };
+  const on = { 'toggle-tests': prefs.tests, 'toggle-ext': prefs.ext, 'toggle-isolated': showIsolated(), 'toggle-grid': prefs.grid, 'mode-deps': !CALLS(), 'mode-calls': CALLS() };
+  document.body.classList.toggle('mode-calls', CALLS());
   for (const [cmd, v] of Object.entries(on)) $$(`[data-cmd="${cmd}"]`).forEach(b => b.classList.toggle('on', v));
+}
+function setMode(m) {
+  if (m === mode || !A) return;
+  if (m === 'calls' && !A.functions) { toast('Analýza je ze starší verze bez volání: použijte File › Znovu analyzovat'); return; }
+  saveUiNow();
+  mode = m;
+  const u = new URL(location.href);
+  if (m === 'calls') u.searchParams.set('v', 'calls'); else u.searchParams.delete('v');
+  history.replaceState(null, '', u);
+  selected = null; hovered = null;
+  searchInput.value = '';
+  expanded = new Set();
+  buildModel();
+  const restored = loadUi();
+  if (!restored) autoExpand();
+  renderRepoCard();
+  renderLegend();
+  render();
+  if (!restored) zoomToFit();
+  syncChecks();
 }
 function rebuild() {
   buildModel();
@@ -914,8 +994,10 @@ document.addEventListener('keydown', ev => {
   if (ev.key === 'n' || ev.key === 'N') { ev.preventDefault(); openStart(); return; }
   if (!A) return;
   if (ev.key === '/') { ev.preventDefault(); searchInput.focus(); return; }
-  if (ev.key === 't' || ev.key === 'T') run('toggle-tests');
-  else if (ev.key === 'e' || ev.key === 'E') run('toggle-ext');
+  if (ev.key === '1') run('mode-deps');
+  else if (ev.key === '2') run('mode-calls');
+  else if (ev.key === 't' || ev.key === 'T') run('toggle-tests');
+  else if ((ev.key === 'e' || ev.key === 'E') && !CALLS()) run('toggle-ext');
   else if (ev.key === ']') run('expand-level');
   else if (ev.key === '[') run('collapse-all');
   else if (ev.key === 'r' || ev.key === 'R') run('auto-expand');
@@ -940,7 +1022,8 @@ function renderRepoCard() {
     h('div', { class: 'rc-stats' },
       h('div', { class: 'rc-stat' }, h('b', {}, fmt(s.sourceFiles)), h('span', {}, 'zdrojových souborů')),
       h('div', { class: 'rc-stat' }, h('b', {}, fmt(s.lines)), h('span', {}, 'řádků kódu')),
-      h('div', { class: 'rc-stat' }, h('b', {}, fmt(A.externals?.length || 0)), h('span', {}, 'knihoven'))),
+      CALLS() ? h('div', { class: 'rc-stat' }, h('b', {}, fmt(A.functions?.length || 0)), h('span', {}, 'funkcí a metod'))
+        : h('div', { class: 'rc-stat' }, h('b', {}, fmt(A.externals?.length || 0)), h('span', {}, 'knihoven'))),
     h('div', { class: 'langbar' }, langs.map(([l, v]) => h('span', { style: { width: (v.lines / totalLines * 100) + '%', background: langColor(l) }, title: `${langName(l)} ${Math.round(v.lines / totalLines * 100)} %` }))),
     h('div', { class: 'langs-legend' }, langs.slice(0, 6).map(([l, v]) => h('span', {}, h('i', { style: { background: langColor(l) } }), `${langName(l)} ${(v.lines / totalLines * 100).toFixed(v.lines / totalLines < 0.1 ? 1 : 0).replace('.', ',')} %`))),
     A.tech?.length ? h('div', { class: 'tech' }, A.tech.map(t => h('span', { class: 'chip', title: t.cat }, h('i', { style: { background: TECH_COLORS[t.cat] || '#a1a1aa' } }), t.name))) : null,
@@ -961,9 +1044,10 @@ function renderTree() {
     }
     hits.sort((a, b) => (a.label.toLowerCase().startsWith(q) ? 0 : 1) - (b.label.toLowerCase().startsWith(q) ? 0 : 1) || a.depth - b.depth || a.label.localeCompare(b.label));
     for (const n of hits.slice(0, 150)) {
+      const where = n.kind === 'fn' ? `${n.path}:${n.line}` : n.path;
       items.push(h('div', { class: 'ti search-hit' + (selected === n.id ? ' selected' : ''), style: { paddingLeft: '8px' }, onclick: () => goTo(n.id) },
-        h('span', { class: 'dot' + (n.kind === 'file' ? ' file' : ''), style: { background: n.kind === 'file' ? langColor(n.lang) : roleColor(n) } }),
-        h('span', { class: 'nm' }, n.label, n.path && n.path !== n.label ? h('span', { class: 'path' }, n.path) : null)));
+        h('span', { class: 'dot' + (n.kind === 'file' || n.kind === 'fn' ? ' file' : ''), style: { background: n.kind === 'file' || n.kind === 'fn' ? langColor(n.lang) : roleColor(n) } }),
+        h('span', { class: 'nm' }, (n.cls ? n.cls + '.' : '') + n.label, where && where !== n.label ? h('span', { class: 'path' }, where) : null)));
     }
     if (!hits.length) items.push(h('div', { class: 'tree-empty' }, 'Nic nenalezeno'));
     else if (hits.length > 150) items.push(h('div', { class: 'tree-empty' }, `… a dalších ${fmt(hits.length - 150)}`));
@@ -971,13 +1055,13 @@ function renderTree() {
     (function walk(n, depth) {
       for (const c of n.children) {
         if (c.kind === 'extroot' && !prefs.ext) continue;
-        const folder = c.kind === 'dir' || c.kind === 'extroot';
+        const folder = isFolder(c);
         const open = folder && expanded.has(c.id);
         items.push(h('div', { class: 'ti' + (open ? ' open' : '') + (selected === c.id ? ' selected' : ''), style: { paddingLeft: (4 + depth * 14) + 'px' }, onclick: ev => { if (ev.target.closest('.chev-btn')) return; goTo(c.id); } },
           folder ? h('span', { class: 'chev-btn', onclick: () => toggle(c.id) }, '›') : h('span', { class: 'chev-btn', style: { visibility: 'hidden' } }),
           h('span', { class: 'dot' + (c.kind === 'file' ? ' file' : ''), style: { background: c.kind === 'file' ? langColor(c.lang) : roleColor(c) } }),
           h('span', { class: 'nm', title: c.path || c.label }, c.label),
-          h('span', { class: 'ct' }, c.kind === 'file' ? fmt(c.lines) : c.kind === 'extroot' ? c.children.length : c.kind === 'ext' ? '' : fmt(c.files))));
+          h('span', { class: 'ct' }, c.kind === 'fn' ? '' : c.kind === 'cls' || (CALLS() && c.kind === 'file') ? fmt(c.fns) : c.kind === 'file' ? fmt(c.lines) : c.kind === 'extroot' ? c.children.length : c.kind === 'ext' ? '' : fmt(CALLS() ? c.fns : c.files))));
         if (open) walk(c, depth + 1);
       }
     })(root, 0);
@@ -1001,11 +1085,18 @@ function renderLegend() {
     el('path', { d: 'M25,5 L18,1.5 L18,8.5 z', fill: stroke }, s);
     return h('span', { class: 'lg full' }, s, text);
   };
-  $('#legend-body').replaceChildren(...lg,
+  $('#legend-body').replaceChildren(...lg, ...(CALLS() ? [
+    line('#94a3b8', '', 'volání, volající je nahoře'),
+    line('#f87171', '4 3', 'volání zpět nahoru – rekurze, cyklus'),
+    line('#0d99ff', '', 'vybraná funkce volá'),
+    line('#f59e0b', '', 'vybranou funkci volá'),
+    h('span', { class: 'lg full hint-small' }, 'ƒ funkce · ▸ kód mimo funkce (‹modul›). Volání se odvozují ze jmen bez spuštění kódu, u dynamických volání nemusí být úplná.'),
+  ] : [
     line('#94a3b8', '', 'závislost (import), shora dolů'),
     line('#f87171', '4 3', 'závislost proti směru vrstev – cyklus'),
     line('#0d99ff', '', 'vybraný modul na něčem závisí'),
-    line('#f59e0b', '', 'vybraný modul něco používá'));
+    line('#f59e0b', '', 'vybraný modul něco používá'),
+  ]));
 }
 
 /* ---------- Inspector ---------- */
@@ -1015,17 +1106,22 @@ function renderInspector() {
   const n = nodes.get(selected);
   if (!n) { inspector.hidden = true; return; }
   inspector.hidden = false;
-  const kind = n.kind === 'file' ? 'Soubor' : n.kind === 'ext' ? `Externí knihovna${n.eco ? ' · ' + n.eco : ''}` : n.kind === 'extroot' ? 'Externí knihovny' : n === root ? 'Repozitář' : 'Složka';
+  const kind = n.kind === 'fn' ? (n.fname === '‹modul›' ? 'Kód mimo funkce' : n.cls ? `Metoda třídy ${n.cls}` : 'Funkce') : n.kind === 'cls' ? 'Třída' : n.kind === 'file' ? 'Soubor' : n.kind === 'ext' ? `Externí knihovna${n.eco ? ' · ' + n.eco : ''}` : n.kind === 'extroot' ? 'Externí knihovny' : n === root ? 'Repozitář' : 'Složka';
   const link = sourceLink(n);
   const actions = [];
-  if ((n.kind === 'dir' || n.kind === 'extroot') && n !== root) actions.push(h('button', { class: 'doc-btn', onclick: () => toggle(n.id) }, isContainer(n) ? 'Sbalit' : 'Rozbalit'));
+  if (isFolder(n) && n !== root) actions.push(h('button', { class: 'doc-btn', onclick: () => toggle(n.id) }, isContainer(n) ? 'Sbalit' : 'Rozbalit'));
   if (n.parent && n.parent !== root.id) actions.push(h('button', { class: 'doc-btn', onclick: () => { toggle(n.parent, false); select(n.parent); } }, 'Sbalit nadřazenou'));
   if (link) actions.push(h('a', { class: 'doc-btn', href: link, target: '_blank', rel: 'noopener' }, 'Otevřít zdroj ↗'));
 
   const secs = [];
-  if (n.kind !== 'ext' && n.kind !== 'extroot') {
+  if (n.kind === 'fn' || n.kind === 'cls') {
     secs.push(h('div', { class: 'in-sec' }, h('div', { class: 'in-stats' },
-      n.kind !== 'file' ? h('span', {}, h('b', {}, fmt(n.files)), ' souborů') : h('span', {}, langName(n.lang)),
+      n.kind === 'fn' ? h('span', {}, 'řádek ', h('b', {}, fmt(n.line))) : h('span', {}, h('b', {}, fmt(n.fns)), ' metod'),
+      h('span', {}, h('b', {}, fmt(n.lines)), ' řádků'),
+      h('span', {}, langName(n.lang)))));
+  } else if (n.kind !== 'ext' && n.kind !== 'extroot') {
+    secs.push(h('div', { class: 'in-sec' }, h('div', { class: 'in-stats' },
+      CALLS() && n.kind !== 'dir' ? h('span', {}, h('b', {}, fmt(n.fns)), ' funkcí') : n.kind !== 'file' ? h('span', {}, h('b', {}, fmt(n.files)), ' souborů') : h('span', {}, langName(n.lang)),
       h('span', {}, h('b', {}, fmt(n.lines)), ' řádků'),
       h('span', {}, ROLES[n.role].name))));
     if (n.kind === 'dir') {
@@ -1041,15 +1137,27 @@ function renderInspector() {
     if (ia && !ib) outs.set(e.b, (outs.get(e.b) || 0) + e.n);
     if (ib && !ia) ins.set(e.a, (ins.get(e.a) || 0) + e.n);
   }
-  if (n.kind !== 'ext') secs.push(depSection('Závisí na', '#0d99ff', outs, 'Nic dalšího v repozitáři nepoužívá'));
-  secs.push(depSection(n.kind === 'ext' ? 'Používají ji' : 'Používají ho', '#f59e0b', ins, 'Nikdo ho nepoužívá' + (n.kind === 'file' || n.kind === 'dir' ? ' – vstupní bod, nebo mrtvý kód?' : '')));
-
-  if (n.kind === 'file') {
+  if (CALLS()) {
+    secs.push(depSection('Volá', '#0d99ff', outs, 'Nevolá nic dalšího z repozitáře'));
+    secs.push(depSection('Je volána z', '#f59e0b', ins, 'Nikdo ji v repozitáři nevolá – vstupní bod, callback, nebo mrtvý kód?'));
+  } else {
+    if (n.kind !== 'ext') secs.push(depSection('Závisí na', '#0d99ff', outs, 'Nic dalšího v repozitáři nepoužívá'));
+    secs.push(depSection(n.kind === 'ext' ? 'Používají ji' : 'Používají ho', '#f59e0b', ins, 'Nikdo ho nepoužívá' + (n.kind === 'file' || n.kind === 'dir' ? ' – vstupní bod, nebo mrtvý kód?' : '')));
+  }
+  if (n.kind === 'fn') {
+    const fl = (pred, other) => leafEdges.filter(pred).map(e => ({ t: nodes.get(other(e)), n: e.n })).sort((a, b) => b.n - a.n);
+    const callees = fl(e => e.a === n.id, e => e.b), callers = fl(e => e.b === n.id, e => e.a);
+    const list = (title, color, arr) => arr.length ? h('div', { class: 'in-sec' }, h('h4', {}, h('span', { class: 'sw', style: { background: color } }), title, h('span', { class: 'n' }, arr.length)),
+      h('div', { class: 'in-list' }, arr.slice(0, 50).map(({ t, n: c }) => h('div', { class: 'in-item', onclick: () => goTo(t.id), title: `${t.path}:${t.line}` },
+        h('span', { class: 'dot', style: { background: langColor(t.lang) } }), h('span', { class: 'nm mono' }, (t.cls ? t.cls + '.' : '') + t.label, h('small', {}, t.path.split('/').pop())), h('span', { class: 'ct' }, c > 1 ? c + '×' : ''))))) : null;
+    secs.push(list('Přímo volané funkce', '#0d99ff', callees), list('Přímí volající', '#f59e0b', callers));
+  }
+  if (n.kind === 'file' && !CALLS()) {
     const imp = leafEdges.filter(e => e.a === n.id && !e.b.startsWith('x:'));
     if (imp.length) secs.push(h('div', { class: 'in-sec' }, h('h4', {}, 'Importuje soubory', h('span', { class: 'n' }, imp.length)),
       h('div', { class: 'in-list' }, imp.slice(0, 40).map(e => { const t = nodes.get(e.b); return h('div', { class: 'in-item', onclick: () => goTo(t.id) }, h('span', { class: 'dot', style: { background: t.kind === 'file' ? langColor(t.lang) : roleColor(t) } }), h('span', { class: 'nm mono', title: t.path }, t.path || t.label)); }))));
   }
-  if (n.kind !== 'ext' && n.kind !== 'extroot') {
+  if (n.kind !== 'ext' && n.kind !== 'extroot' && !CALLS()) {
     const ext = new Map();
     (function walk(x) { if (x.kind === 'file') for (const p of fileExt.get(x.id) || []) { const k = p.eco + ':' + p.name; ext.set(k, { p, c: (ext.get(k)?.c || 0) + 1 }); } for (const c of x.children) if (c.kind !== 'extroot') walk(c); })(n);
     const list = [...ext.values()].sort((a, b) => b.c - a.c);
@@ -1063,7 +1171,7 @@ function renderInspector() {
       h('button', { class: 'in-close', title: 'Zavřít (Esc)', onclick: () => select(null) }, '×'),
       h('div', { class: 'in-kind' }, h('i', { style: { background: roleColor(n) } }), kind),
       h('div', { class: 'in-title' }, n.label),
-      n.path && n.path !== n.label ? h('div', { class: 'in-path' }, n.path) : null,
+      n.path && n.path !== n.label ? h('div', { class: 'in-path' }, n.kind === 'fn' ? `${n.path}:${n.line}` : n.path) : null,
       actions.length ? h('div', { class: 'in-actions' }, actions) : null),
     h('div', { class: 'in-body' }, secs));
 }
@@ -1087,15 +1195,15 @@ function renderEdgeInspector(e) {
   inspector.replaceChildren(
     h('div', { class: 'in-head' },
       h('button', { class: 'in-close', title: 'Zavřít (Esc)', onclick: () => select(null) }, '×'),
-      h('div', { class: 'in-kind' }, 'Závislost' + (e.dir === 'up' ? ' · proti směru vrstev' : '')),
+      h('div', { class: 'in-kind' }, (CALLS() ? 'Volání' : 'Závislost') + (e.dir === 'up' ? ' · proti směru vrstev' : '')),
       h('div', { class: 'in-title' }, `${a.label} → ${b.label}`),
-      h('div', { class: 'in-path' }, `${importsLabel(e.n)} z ${filesLabel(new Set(e.leaf.map(l => l.a)).size)}`)),
-    h('div', { class: 'in-body' }, h('div', { class: 'in-sec' }, h('h4', {}, 'Importy mezi soubory', h('span', { class: 'n' }, pairs.length)),
+      h('div', { class: 'in-path' }, CALLS() ? `${callsLabel(e.n)} z ${fnsLabel(new Set(e.leaf.map(l => l.a)).size)}` : `${importsLabel(e.n)} z ${filesLabel(new Set(e.leaf.map(l => l.a)).size)}`)),
+    h('div', { class: 'in-body' }, h('div', { class: 'in-sec' }, h('h4', {}, CALLS() ? 'Volání mezi funkcemi' : 'Importy mezi soubory', h('span', { class: 'n' }, pairs.length)),
       h('div', { class: 'in-list' }, pairs.slice(0, 80).map(p => h('div', { class: 'in-item', onclick: () => goTo(p.from.id), title: `${p.from.path} → ${p.to.path || p.to.label}` },
         h('span', { class: 'nm mono' }, shortPath(p.from), h('small', {}, '→ ' + shortPath(p.to)))))),
       pairs.length > 80 ? h('div', { class: 'in-more' }, `… a dalších ${pairs.length - 80}`) : null)));
 }
-const shortPath = n => n.kind === 'file' ? n.path.split('/').slice(-2).join('/') : n.path || n.label;
+const shortPath = n => n.kind === 'fn' ? `${n.path.split('/').pop()}:${n.cls ? n.cls + '.' : ''}${n.label}` : n.kind === 'file' ? n.path.split('/').slice(-2).join('/') : n.path || n.label;
 
 function sourceLink(n) {
   const r = A.repo || {};
@@ -1103,9 +1211,11 @@ function sourceLink(n) {
   let u; try { u = new URL(r.url); } catch { return null; }
   const ref = r.commit || r.branch || 'HEAD';
   const p = (n.path || '').split('/').map(encodeURIComponent).join('/');
-  const type = n.kind === 'file' ? 'blob' : 'tree';
-  if (u.hostname === 'github.com') return p ? `${r.url}/${type}/${ref}/${p}` : r.url;
-  if (u.hostname.includes('gitlab')) return p ? `${r.url}/-/${type}/${ref}/${p}` : r.url;
+  const isFile = n.kind === 'file' || n.kind === 'fn' || n.kind === 'cls';
+  const type = isFile ? 'blob' : 'tree';
+  const anchor = n.kind === 'fn' && n.fname !== '‹modul›' ? `#L${n.line}-L${n.line + n.fnLines - 1}` : '';
+  if (u.hostname === 'github.com') return p ? `${r.url}/${type}/${ref}/${p}${anchor}` : r.url;
+  if (u.hostname.includes('gitlab')) return p ? `${r.url}/-/${type}/${ref}/${p}${anchor}` : r.url;
   if (u.hostname === 'bitbucket.org') return `${r.url}/src/${ref}/${p}`;
   return null;
 }
@@ -1161,16 +1271,20 @@ mm.addEventListener('pointercancel', mmEnd);
 
 /* ---------- Saved UI state per analysis ---------- */
 let uiTimer = 0;
+const uiKey = () => 'cb-ui-' + analysisId + (CALLS() ? '-calls' : '');
+function saveUiNow() {
+  if (!analysisId || !A) return;
+  clearTimeout(uiTimer);
+  try { localStorage.setItem(uiKey(), JSON.stringify({ expanded: [...expanded], view, at: A.repo?.analyzedAt })); } catch { /* quota */ }
+}
 function saveUiLater() {
   if (!analysisId || !A) return;
   clearTimeout(uiTimer);
-  uiTimer = setTimeout(() => {
-    try { localStorage.setItem('cb-ui-' + analysisId, JSON.stringify({ expanded: [...expanded], view, at: A.repo?.analyzedAt })); } catch { /* quota */ }
-  }, 400);
+  uiTimer = setTimeout(saveUiNow, 400);
 }
 function loadUi() {
   try {
-    const s = JSON.parse(localStorage.getItem('cb-ui-' + analysisId) || 'null');
+    const s = JSON.parse(localStorage.getItem(uiKey()) || 'null');
     if (!s || s.at !== A.repo?.analyzedAt) return false;
     expanded = new Set(s.expanded.filter(id => nodes.has(id)));
     view = s.view;
@@ -1339,6 +1453,8 @@ async function init() {
   nameEl.href = A.repo?.url || '#';
   $('#repo-branch').textContent = A.repo?.branch || '';
   $('#repo-branch').title = 'větev';
+  if (CALLS() && !A.functions) { mode = 'deps'; toast('Analýza je ze starší verze bez volání: použijte File › Znovu analyzovat'); }
+  syncChecks();
   buildModel();
   const restored = loadUi();
   if (!restored) autoExpand();

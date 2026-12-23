@@ -63,19 +63,27 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
       <button class="menu-btn">View</button>
       <div class="menu-pop">
         <button class="mi check" data-cmd="toggle-tests"><span class="tick"></span><span>Testy</span><kbd>T</kbd></button>
-        <button class="mi check" data-cmd="toggle-ext"><span class="tick"></span><span>Externí knihovny</span><kbd>E</kbd></button>
-        <button class="mi check" data-cmd="toggle-isolated"><span class="tick"></span><span>Moduly bez vazeb</span></button>
+        <button class="mi check deps-only" data-cmd="toggle-ext"><span class="tick"></span><span>Externí knihovny</span><kbd>E</kbd></button>
+        <button class="mi check" data-cmd="toggle-isolated"><span class="tick"></span><span>Prvky bez vazeb</span></button>
         <button class="mi check" data-cmd="toggle-grid"><span class="tick"></span><span>Mřížka</span></button>
         <div class="sep"></div>
         <button class="mi" data-cmd="expand-level"><span>Rozbalit o úroveň</span><kbd>]</kbd></button>
         <button class="mi" data-cmd="collapse-all"><span>Sbalit vše</span><kbd>[</kbd></button>
         <button class="mi" data-cmd="auto-expand"><span>Výchozí rozbalení</span><kbd>R</kbd></button>
         <div class="sep"></div>
+        <button class="mi" data-cmd="mode-deps"><span>Pohled: závislosti</span><kbd>1</kbd></button>
+        <button class="mi" data-cmd="mode-calls"><span>Pohled: volání funkcí</span><kbd>2</kbd></button>
+        <div class="sep"></div>
         <button class="mi" data-cmd="zoom-fit"><span>Zobrazit vše</span><kbd>⇧1</kbd></button>
         <button class="mi" data-cmd="zoom-100"><span>Zoom 100 %</span><kbd>⌘0</kbd></button>
       </div>
     </div>
   </nav>
+  <div class="mb-sep needs-data"></div>
+  <div class="seg needs-data" role="tablist" aria-label="Pohled">
+    <button class="seg-btn" data-cmd="mode-deps" title="Moduly a jejich importy (1)">Závislosti</button>
+    <button class="seg-btn" data-cmd="mode-calls" title="Funkce a která volá kterou (2)">Volání</button>
+  </div>
   <div class="mb-sep needs-data"></div>
   <a id="repo-name" class="needs-data" target="_blank" rel="noopener"></a>
   <span id="repo-branch" class="chip needs-data"></span>
@@ -114,7 +122,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
   <button class="tool toggle" data-cmd="toggle-tests" data-tip="Testy  T">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 18l-5-9V3M7.5 14h9"/></svg>
   </button>
-  <button class="tool toggle" data-cmd="toggle-ext" data-tip="Externí knihovny  E">
+  <button class="tool toggle deps-only" data-cmd="toggle-ext" data-tip="Externí knihovny  E">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>
   </button>
 </div>
