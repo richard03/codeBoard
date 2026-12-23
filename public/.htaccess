@@ -1,0 +1,6 @@
+# Apache hosting: send every request that is not an existing file to router.php.
+Options -Indexes
+DirectoryIndex router.php
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ router.php [L,QSA]
