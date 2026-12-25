@@ -71,6 +71,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
         <button class="mi" data-cmd="expand-level"><span>Rozbalit o úroveň</span><kbd>]</kbd></button>
         <button class="mi" data-cmd="collapse-all"><span>Sbalit vše</span><kbd>[</kbd></button>
         <button class="mi" data-cmd="auto-expand"><span>Výchozí rozbalení</span><kbd>R</kbd></button>
+        <button class="mi" data-cmd="reset-layout"><span>Zrušit ruční posuny</span></button>
         <div class="sep"></div>
         <button class="mi" data-cmd="mode-deps"><span>Pohled: závislosti</span><kbd>1</kbd></button>
         <button class="mi" data-cmd="mode-calls"><span>Pohled: volání funkcí</span><kbd>2</kbd></button>

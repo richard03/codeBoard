@@ -71,6 +71,8 @@ let root = null;
 let leafEdges = [];           // [{ a: nodeId, b: nodeId, n }] at the finest level
 let fileExt = new Map();      // file node id → [{ name, eco }]
 let expanded = new Set();
+/** Positions moved by hand: node id → { dx, dy } relative to the automatic layout, inside the parent. */
+let offsets = new Map();
 let selected = null;          // node id or 'e:<a>|<b>'
 let hovered = null;
 let vis = { edges: [], rep: new Map() };   // what is currently drawn
@@ -425,13 +427,32 @@ function layoutAll() {
       else Object.assign(c, leafSize(c));
     }
     const sizes = placeLayered(kids, sib.get(n.id) || new Map());
-    if (n === root) { n.w = sizes.w; n.h = sizes.h; n.ox = 0; n.oy = 0; return; }
-    const headW = textW(n.label, F_TITLE) + textW(subLabel(n), F_SUB) + 90;
-    n.w = Math.max(sizes.w + P.pad * 2, headW, 200);
-    n.h = Math.max(sizes.h, 20) + P.head + P.pad;
-    n.ox = (n.w - sizes.w) / 2; n.oy = P.head;
+    for (const c of kids) { c.bx = c.rx; c.by = c.ry; }
+    n.cw = sizes.w; n.ch = sizes.h;
+    fitContainer(n);
   })(root);
-
+  placeAbsolute();
+}
+/** Size of a container from its children's automatic positions plus the hand-made offsets. */
+function fitContainer(n) {
+  let W = n.cw, H = n.ch;
+  for (const c of shownChildren(n)) {
+    const o = offsets.get(c.id);
+    c.rx = Math.max(0, c.bx + (o?.dx || 0)); c.ry = Math.max(0, c.by + (o?.dy || 0));
+    W = Math.max(W, c.rx + c.w); H = Math.max(H, c.ry + c.h);
+  }
+  if (n === root) { n.w = W; n.h = H; n.ox = 0; n.oy = 0; return; }
+  const headW = textW(n.label, F_TITLE) + textW(subLabel(n), F_SUB) + 90;
+  n.w = Math.max(W + P.pad * 2, headW, 200);
+  n.h = Math.max(H, 20) + P.head + P.pad;
+  n.ox = (n.w - W) / 2; n.oy = P.head;
+}
+/** Cheap relayout while dragging: sizes bottom-up from the stored placement, then absolute positions. */
+function refitAll() {
+  (function fit(n) { for (const c of shownChildren(n)) if (isContainer(c)) fit(c); fitContainer(n); })(root);
+  placeAbsolute();
+}
+function placeAbsolute() {
   (function abs(n, x, y) {
     n.x = x; n.y = y;
     if (!isContainer(n)) return;
@@ -448,6 +469,9 @@ function chain(id) {
  * Layered placement of sibling boxes: modules that depend on others sit above them, so shared code
  * ends up at the bottom. Cycles are broken by DFS; rows are ordered by barycenters and wrapped when wide.
  */
+/** Architectural tier: presentation (and entry points, tests) on top, data and persistence at the bottom. */
+const TIER = { entry: 0, test: 0, ui: 0, api: 1, data: 3, ext: 4 };
+const tierOf = n => TIER[n.role] ?? 2;
 function placeLayered(kids, edgeMap) {
   const idx = new Map(kids.map((k, i) => [k.id, i]));
   const n = kids.length;
@@ -480,6 +504,10 @@ function placeLayered(kids, edgeMap) {
       } else { state[v] = 2; stack.pop(); }
     }
   }
+  // Bands by tier: layering by dependencies happens inside a band; edges that go from a lower band
+  // back up (e.g. data → UI) are drawn as upward edges.
+  const tier = kids.map(tierOf);
+  for (let v = 0; v < n; v++) dag[v] = dag[v].filter(t => tier[t] === tier[v]);
   // height above the sinks
   const hgt = new Int32Array(n).fill(-1);
   const height = v => {
@@ -494,10 +522,15 @@ function placeLayered(kids, edgeMap) {
     }
     return hgt[v];
   };
-  let maxH = 0;
-  for (const v of linked) maxH = Math.max(maxH, height(v));
-  const layers = Array.from({ length: maxH + 1 }, () => []);
-  for (const v of linked) layers[maxH - hgt[v]].push(v);
+  const layers = [];
+  for (const t of [...new Set(linked.map(v => tier[v]))].sort((a, b) => a - b)) {
+    const band = linked.filter(v => tier[v] === t);
+    let maxH = 0;
+    for (const v of band) maxH = Math.max(maxH, height(v));
+    const L = Array.from({ length: maxH + 1 }, () => []);
+    for (const v of band) L[maxH - hgt[v]].push(v);
+    layers.push(...L.filter(x => x.length));
+  }
 
   // ordering: barycenter sweeps
   const pos = new Float64Array(n);
@@ -529,7 +562,7 @@ function placeLayered(kids, edgeMap) {
   };
   for (const L of layers) wrapInto(L, rows, P.gapX);
   const isoRows = [];
-  iso.sort((x, y) => kindRank(kids[x]) - kindRank(kids[y]) || kids[x].label.localeCompare(kids[y].label));
+  iso.sort((x, y) => tier[x] - tier[y] || kindRank(kids[x]) - kindRank(kids[y]) || kids[x].label.localeCompare(kids[y].label));
   wrapInto(iso, isoRows, 16);
 
   const rowW = (r, gap) => r.reduce((s, v) => s + kids[v].w, 0) + gap * (r.length - 1);
@@ -554,12 +587,12 @@ function placeLayered(kids, edgeMap) {
 }
 
 /* ---------- Rendering ---------- */
-function render({ keep } = {}) {
+function render({ keep, fast } = {}) {
   if (!A) return;
   let anchor = null;
   if (keep && nodes.get(keep)?.x !== undefined) { const n = nodes.get(keep); anchor = { id: keep, x: n.x, y: n.y }; }
-  computeVisible();
-  layoutAll();
+  if (fast) refitAll();
+  else { computeVisible(); layoutAll(); }
   if (anchor && nodes.get(anchor.id)?.x !== undefined) {
     const n = nodes.get(anchor.id);
     view.x += (anchor.x - n.x) * view.k; view.y += (anchor.y - n.y) * view.k;
@@ -572,6 +605,7 @@ function render({ keep } = {}) {
   drawEdges();
   applyFocus();
   applyView();
+  if (fast) return;
   renderTree();
   renderInspector();
   saveUiLater();
@@ -842,13 +876,27 @@ svg.addEventListener('pointerdown', ev => {
   if (ev.button !== 0 && ev.button !== 1) return;
   hideTooltip();
   drag = { x: ev.clientX, y: ev.clientY, vx: view.x, vy: view.y, moved: false, target: ev.target };
+  // a box (or the header of an opened module) is moved with the left button; elsewhere the canvas pans
+  const nodeEl = ev.button === 0 && !ev.target.closest?.('[data-toggle]') && ev.target.closest?.('.node, .group .head');
+  const n = nodeEl && nodes.get(nodeEl.dataset.id);
+  if (n && n !== root && n.parent) {
+    const o = offsets.get(n.id) || { dx: 0, dy: 0 };
+    drag.node = n.id; drag.dx0 = o.dx; drag.dy0 = o.dy;
+  }
   svg.setPointerCapture(ev.pointerId);
 });
+let dragRaf = 0;
 svg.addEventListener('pointermove', ev => {
   if (drag) {
     const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) > 3) { drag.moved = true; svg.classList.add('panning'); }
-    if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; applyView(); }
+    if (!drag.moved && Math.hypot(dx, dy) > 3) { drag.moved = true; svg.classList.add(drag.node ? 'moving' : 'panning'); hideTooltip(); }
+    if (!drag.moved) return;
+    if (!drag.node) { view.x = drag.vx + dx; view.y = drag.vy + dy; applyView(); return; }
+    const n = nodes.get(drag.node);
+    // stays inside its parent: not above or left of the parent's content; the parent grows to the right and down
+    const o = { dx: Math.max(-n.bx, drag.dx0 + dx / view.k), dy: Math.max(-n.by, drag.dy0 + dy / view.k) };
+    offsets.set(n.id, o);
+    if (!dragRaf) dragRaf = requestAnimationFrame(() => { dragRaf = 0; render({ fast: true }); });
     return;
   }
   const t = ev.target;
@@ -864,8 +912,16 @@ svg.addEventListener('pointerleave', () => { if (hovered) { hovered = null; appl
 svg.addEventListener('pointerup', ev => {
   if (!drag) return;
   const d = drag; drag = null;
-  svg.classList.remove('panning');
-  if (d.moved) return;
+  svg.classList.remove('panning', 'moving');
+  if (d.moved) {
+    if (d.node) {
+      cancelAnimationFrame(dragRaf); dragRaf = 0;
+      const o = offsets.get(d.node);
+      if (o && Math.abs(o.dx) < 1 && Math.abs(o.dy) < 1) offsets.delete(d.node);
+      render({ keep: d.node });   // siblings make room for a module that grew; the moved box stays under the cursor
+    }
+    return;
+  }
   const t = d.target;
   const tog = t.closest?.('[data-toggle]');
   if (tog) { toggle(tog.dataset.toggle); return; }
@@ -897,7 +953,7 @@ function showEdgeTooltip(eid, ev) {
   const e = findEdge(eid);
   if (!e) return hideTooltip();
   const a = nodes.get(e.a), b = nodes.get(e.b);
-  showTooltip(`${esc(a.label)} → ${esc(b.label)}<br><small>${edgeLabel(e.n)}${e.dir === 'up' ? (CALLS() ? ' · volání zpět nahoru (rekurze nebo cyklus)' : ' · vede proti směru vrstev (cyklus)') : ''}</small>`, ev);
+  showTooltip(`${esc(a.label)} → ${esc(b.label)}<br><small>${edgeLabel(e.n)}${e.dir === 'up' ? (CALLS() ? ' · volání zpět nahoru (rekurze, cyklus, nebo z nižší vrstvy do vyšší)' : ' · vede proti směru vrstev (cyklus, nebo nižší vrstva závisí na vyšší)') : ''}</small>`, ev);
 }
 function showTooltip(html, ev) {
   tooltip.innerHTML = html; tooltip.hidden = false;
@@ -971,6 +1027,7 @@ const COMMANDS = {
   'expand-level': () => expandLevel(),
   'collapse-all': () => { expanded = new Set(); render(); zoomToFit(); },
   'auto-expand': () => { autoExpand(); render(); zoomToFit(); },
+  'reset-layout': () => { const had = offsets.size; offsets = new Map(); render(); toast(had ? 'Ruční posuny zrušeny' : 'Nic nebylo ručně posunuto'); },
   'zoom-fit': () => zoomToFit(),
   'zoom-100': () => zoomCenter(1),
 };
@@ -991,6 +1048,7 @@ function setMode(m) {
   selected = null; hovered = null;
   searchInput.value = '';
   expanded = new Set();
+  offsets = new Map();
   buildModel();
   const restored = loadUi();
   if (!restored) autoExpand();
@@ -1146,16 +1204,16 @@ function renderLegend() {
   };
   $('#legend-body').replaceChildren(...lg, ...(CALLS() ? [
     line('#94a3b8', '', 'volání, volající je nahoře'),
-    line('#f87171', '4 3', 'volání zpět nahoru – rekurze, cyklus'),
+    line('#f87171', '4 3', 'volání zpět nahoru – rekurze, cyklus, nižší vrstva volá vyšší'),
     line('#0d99ff', '', 'vybraná funkce volá'),
     line('#f59e0b', '', 'vybranou funkci volá'),
     h('span', { class: 'lg full hint-small' }, 'ƒ funkce · ▸ kód mimo funkce (‹modul›). Volání se odvozují ze jmen bez spuštění kódu, u dynamických volání nemusí být úplná.'),
   ] : [
     line('#94a3b8', '', 'závislost (import), shora dolů'),
-    line('#f87171', '4 3', 'závislost proti směru vrstev – cyklus'),
+    line('#f87171', '4 3', 'závislost proti směru vrstev – cyklus, nebo např. data závisí na UI'),
     line('#0d99ff', '', 'vybraný modul na něčem závisí'),
     line('#f59e0b', '', 'vybraný modul něco používá'),
-  ]));
+  ]), h('span', { class: 'lg full hint-small' }, 'Prezentace a vstupní body jsou nahoře, data a persistence dole. Bloky jde přesouvat myší v rámci jejich modulu.'));
 }
 
 /* ---------- Inspector ---------- */
@@ -1170,6 +1228,7 @@ function renderInspector() {
   const actions = [];
   if (isFolder(n) && n !== root) actions.push(h('button', { class: 'doc-btn', onclick: () => toggle(n.id) }, isContainer(n) ? 'Sbalit' : 'Rozbalit'));
   if (n.parent && n.parent !== root.id) actions.push(h('button', { class: 'doc-btn', onclick: () => { toggle(n.parent, false); select(n.parent); } }, 'Sbalit nadřazenou'));
+  if (offsets.has(n.id)) actions.push(h('button', { class: 'doc-btn', onclick: () => { offsets.delete(n.id); render(); } }, 'Vrátit na místo'));
   if (link) actions.push(h('a', { class: 'doc-btn', href: link, target: '_blank', rel: 'noopener' }, 'Otevřít zdroj ↗'));
 
   const secs = [];
@@ -1335,7 +1394,7 @@ const uiKey = () => 'cb-ui-' + analysisId + (CALLS() ? '-calls' : '');
 function saveUiNow() {
   if (!analysisId || !A) return;
   clearTimeout(uiTimer);
-  try { localStorage.setItem(uiKey(), JSON.stringify({ expanded: [...expanded], view, at: A.repo?.analyzedAt })); } catch { /* quota */ }
+  try { localStorage.setItem(uiKey(), JSON.stringify({ expanded: [...expanded], view, offsets: Object.fromEntries(offsets), at: A.repo?.analyzedAt })); } catch { /* quota */ }
 }
 function saveUiLater() {
   if (!analysisId || !A) return;
@@ -1347,6 +1406,7 @@ function loadUi() {
     const s = JSON.parse(localStorage.getItem(uiKey()) || 'null');
     if (!s || s.at !== A.repo?.analyzedAt) return false;
     expanded = new Set(s.expanded.filter(id => nodes.has(id)));
+    offsets = new Map(Object.entries(s.offsets || {}).filter(([id]) => nodes.has(id)));
     view = s.view;
     return true;
   } catch { return false; }
