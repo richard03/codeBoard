@@ -11,7 +11,7 @@ declare(strict_types=1);
  * unique in the whole repository. It is static and heuristic: dynamic dispatch, callbacks and calls
  * through variables of unknown type are partly missed or guessed.
  *
- * Result: functions [[fileIndex, name, class|null, line, lines]], calls [[fromFn, toFn, count]].
+ * Result: functions [[fileIndex, name, class|null, line, lines, doc|null]], calls [[fromFn, toFn, count]].
  */
 
 const CG_MAX_FUNCTIONS = 80000;
@@ -99,7 +99,7 @@ function cg_definitions(string $m, string $lang): array {
         foreach ($mm as $c) {
             $name = ($c[1][0] ?? '') !== '' ? $c[1][0] : ($c[2][0] ?? '');
             $open = $c[0][1] + strlen($c[0][0]) - 1;
-            if ($name !== '' && isset($braces[$open])) $classes[] = [$name, $open, $braces[$open]];
+            if ($name !== '' && isset($braces[$open])) $classes[] = [$name, $open, $braces[$open], $c[0][1]];
         }
     }
 
@@ -238,7 +238,7 @@ function cg_definitions_indent(string $m, string $lang): array {
         $start = $offs[$i] + strlen($lines[$i]);
         $end = ($j < $n ? $offs[$j] : strlen($m)) - 1;
         if ($isDef) $defs[] = [$d[2], null, $start, max($start, $end), $offs[$i] + strpos($lines[$i], $d[2])];
-        else $classes[] = [$d[2], $offs[$i], max($offs[$i], $end)];
+        else $classes[] = [$d[2], $offs[$i], max($offs[$i], $end), $offs[$i]];
     }
     return ['defs' => $defs, 'classes' => $classes];
 }
@@ -263,6 +263,34 @@ function cg_collect(AnCtx $ctx, int $file, string $lang, string $src): void {
         return $lo + 1;
     };
 
+    // descriptions from comments (docs.php)
+    $srcLines = explode("\n", $src);
+    $mLines = $lang === 'python' ? explode("\n", $m) : [];
+    $docOf = function (int $idx) use ($srcLines, $mLines, $lineStarts, $src, $lang): ?string {
+        try {
+            if ($lang === 'python' && ($d = doc_py_docstring($src, $lineStarts, $mLines, $idx)) !== null) return $d;
+            return doc_above($srcLines, $idx, $lang);
+        } catch (Throwable $e) { return null; }
+    };
+    $typeDecls = [];
+    foreach ($classes as $c) $typeDecls[] = [$c[0], $c[3]];
+    // types whose methods live elsewhere (Rust impl blocks, Go receivers): the doc sits on the declaration
+    $typeRe = match ($lang) {
+        'rust' => '~^[ \t]*(?:pub(?:\([^)\n]*\))?\s+)?(?:struct|enum|union|trait)\s+(\w+)~m',
+        'go' => '~^type\s+(\w+)\b~m',
+        'typescript', 'javascript' => '~^[ \t]*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:interface|class)\s+(\w+)~m',
+        default => null,
+    };
+    if ($typeRe && preg_match_all($typeRe, $m, $tm, PREG_OFFSET_CAPTURE)) foreach ($tm[1] as [$nm, $off]) $typeDecls[] = [$nm, $off];
+    $seenCls = [];
+    foreach ($typeDecls as [$nm, $off]) {
+        if (isset($seenCls[$nm])) continue;
+        $doc = $docOf($lineOf($off) - 1);
+        $ctx->classCount[$file] = ($ctx->classCount[$file] ?? 0) + 1;
+        $seenCls[$nm] = true;
+        if ($doc !== null) $ctx->classDocs[] = [$file, $nm, $doc];
+    }
+
     // owning class: innermost class range around the definition
     usort($defs, fn($a, $b) => $a[2] <=> $b[2] ?: $b[3] <=> $a[3]);
     $ids = [];
@@ -279,7 +307,7 @@ function cg_collect(AnCtx $ctx, int $file, string $lang, string $src): void {
         }
         $id = count($ctx->fns);
         $line = $lineOf($d[4]);
-        $ctx->fns[] = [$file, $d[0], $cls, $line, max(1, $lineOf($d[3]) - $line + 1)];
+        $ctx->fns[] = [$file, $d[0], $cls, $line, max(1, $lineOf($d[3]) - $line + 1), $docOf($line - 1)];
         $ctx->fnByName[$d[0]][] = $id;
         $ids[$k] = $id;
     }
@@ -319,7 +347,7 @@ function cg_collect(AnCtx $ctx, int $file, string $lang, string $src): void {
             // module-level code: scripts, route tables, top-level wiring
             if ($moduleFn === null) {
                 $moduleFn = count($ctx->fns);
-                $ctx->fns[] = [$file, '‹modul›', null, 1, count($lineStarts)];
+                $ctx->fns[] = [$file, '‹modul›', null, 1, count($lineStarts), null];
             }
             $owner = $moduleFn;
         }

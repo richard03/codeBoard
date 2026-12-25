@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/tech.php';
 require_once __DIR__ . '/calls.php';
+require_once __DIR__ . '/docs.php';
 
 /*
  * Static analysis of a checked-out repository.
@@ -69,6 +70,8 @@ final class AnCtx {
     /** @var array<string, array<string,int>> */ public array $edges = [];
     /** @var array<string, array> */ public array $ext = [];
     public array $allPaths = [];
+    public array $classDocs = [];      // [[file index, class name, doc]]
+    public array $classCount = [];     // file index → number of type declarations
     // Indexes
     public array $jsAliases = [];      // [[prefix, star, [targets]]]
     public array $jsBaseUrls = [];
@@ -131,6 +134,8 @@ function analyze_repo(string $root, array $meta = []): array {
         $i = count($ctx->files);
         $f = ['path' => $rel, 'lang' => $lang, 'lines' => $lines];
         if (an_is_test($rel)) $f['test'] = true;
+        try { $doc = doc_file($src, $lang); } catch (Throwable $e) { $doc = null; }
+        if ($doc !== null) $f['doc'] = $doc;
         $ctx->files[] = $f;
         $ctx->byPath[$rel] = $i;
         $ctx->srcDirs[an_dirname($rel)] = true;
@@ -168,6 +173,16 @@ function analyze_repo(string $root, array $meta = []): array {
         try { cg_collect($ctx, $i, $f['lang'], $src); } catch (Throwable $e) { /* same */ }
     }
     [$functions, $calls] = cg_resolve($ctx);
+
+    // A file without a header comment is described by its class: the one named like the file, or its only one.
+    foreach ($ctx->classDocs as [$fi, $cls, $doc]) {
+        $f = &$ctx->files[$fi];
+        $base = preg_replace('~\..*$~', '', basename($f['path']));
+        $onePerFile = in_array($f['lang'], ['java', 'csharp', 'kotlin', 'scala', 'swift', 'dart', 'php', 'typescript', 'javascript'], true);
+        if (!isset($f['doc']) && (strcasecmp($base, $cls) === 0 || ($onePerFile && ($ctx->classCount[$fi] ?? 0) === 1))) $f['doc'] = $doc;
+        unset($f);
+    }
+    try { $dirDocs = doc_dirs($ctx->root, $all, $ctx->files); } catch (Throwable $e) { $dirDocs = []; }
     if (count($ctx->fns) >= CG_MAX_FUNCTIONS || $ctx->rawCallCount >= CG_MAX_RAW_CALLS) {
         $warnings[] = 'Graf volání je neúplný: repozitář má příliš mnoho funkcí nebo volání.';
     }
@@ -189,7 +204,7 @@ function analyze_repo(string $root, array $meta = []): array {
 
     uasort($langStats, fn($a, $b) => $b['lines'] <=> $a['lines']);
     return [
-        'version' => 2,
+        'version' => 3,
         'repo' => $meta,
         'stats' => [
             'files' => count($all),
@@ -207,6 +222,8 @@ function analyze_repo(string $root, array $meta = []): array {
         'externals' => $externals,
         'functions' => $functions,
         'calls' => $calls,
+        'classes' => $ctx->classDocs,
+        'dirDocs' => (object)$dirDocs,
         'warnings' => $warnings,
     ];
 }

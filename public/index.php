@@ -65,6 +65,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
         <button class="mi check" data-cmd="toggle-tests"><span class="tick"></span><span>Testy</span><kbd>T</kbd></button>
         <button class="mi check deps-only" data-cmd="toggle-ext"><span class="tick"></span><span>Externí knihovny</span><kbd>E</kbd></button>
         <button class="mi check" data-cmd="toggle-isolated"><span class="tick"></span><span>Prvky bez vazeb</span></button>
+        <button class="mi check" data-cmd="toggle-docs"><span class="tick"></span><span>Popisy z komentářů</span><kbd>D</kbd></button>
         <button class="mi check" data-cmd="toggle-grid"><span class="tick"></span><span>Mřížka</span></button>
         <div class="sep"></div>
         <button class="mi" data-cmd="expand-level"><span>Rozbalit o úroveň</span><kbd>]</kbd></button>

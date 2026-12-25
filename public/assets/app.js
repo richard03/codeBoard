@@ -75,7 +75,7 @@ let selected = null;          // node id or 'e:<a>|<b>'
 let hovered = null;
 let vis = { edges: [], rep: new Map() };   // what is currently drawn
 let view = { x: 340, y: 90, k: 1 };
-const prefs = Object.assign({ tests: false, ext: false, isolated: true, isolatedCalls: false, grid: true }, JSON.parse(localStorage.getItem('cb-prefs') || '{}'));
+const prefs = Object.assign({ tests: false, ext: false, isolated: true, isolatedCalls: false, grid: true, docs: true }, JSON.parse(localStorage.getItem('cb-prefs') || '{}'));
 const showIsolated = () => CALLS() ? prefs.isolatedCalls : prefs.isolated;
 const savePrefs = () => localStorage.setItem('cb-prefs', JSON.stringify(prefs));
 
@@ -147,7 +147,8 @@ function buildModel() {
     if (parent) parent.children.push(n);
     return n;
   };
-  root = mk('d:', 'dir', A.repo?.name || 'repo', null, { path: '' });
+  const dirDocs = A.dirDocs || {};
+  root = mk('d:', 'dir', A.repo?.name || 'repo', null, { path: '', doc: dirDocs[''] || null });
 
   const fileId = [];
   const withFns = new Set();
@@ -159,9 +160,9 @@ function buildModel() {
     let cur = root;
     for (let k = 0; k < parts.length - 1; k++) {
       const p = parts.slice(0, k + 1).join('/');
-      cur = nodes.get('d:' + p) || mk('d:' + p, 'dir', parts[k], cur, { path: p });
+      cur = nodes.get('d:' + p) || mk('d:' + p, 'dir', parts[k], cur, { path: p, doc: dirDocs[p] || null });
     }
-    const fn = mk('f:' + i, 'file', parts[parts.length - 1], cur, { path: f.path, lang: f.lang, test: !!f.test, fileIndex: i });
+    const fn = mk('f:' + i, 'file', parts[parts.length - 1], cur, { path: f.path, lang: f.lang, test: !!f.test, fileIndex: i, doc: f.doc || null });
     fn.files = 1; fn.lines = f.lines; fn.langs[f.lang] = f.lines;
     fileId[i] = fn.id;
   });
@@ -169,16 +170,17 @@ function buildModel() {
   const agg = new Map();
   if (CALLS()) {
     // Functions inside files (and classes); edges are calls between them.
-    (A.functions || []).forEach(([fi, name, cls, line, lines], k) => {
+    const clsDoc = new Map((A.classes || []).map(([fi, c, d]) => [`${fi}:${c}`, d]));
+    (A.functions || []).forEach(([fi, name, cls, line, lines, doc], k) => {
       const file = nodes.get(fileId[fi]);
       if (!file) return;
       let parent = file;
       if (cls) {
         const cid = `c:${fi}:${cls}`;
-        parent = nodes.get(cid) || mk(cid, 'cls', cls, file, { path: file.path, lang: file.lang, test: file.test });
+        parent = nodes.get(cid) || mk(cid, 'cls', cls, file, { path: file.path, lang: file.lang, test: file.test, doc: clsDoc.get(`${fi}:${cls}`) || null });
       }
       const label = name === '‹modul›' ? '‹modul›' : name + '()';
-      mk('m:' + k, 'fn', label, parent, { path: file.path, line, fnLines: lines, cls, fname: name, lang: file.lang, test: file.test });
+      mk('m:' + k, 'fn', label, parent, { path: file.path, line, fnLines: lines, cls, fname: name, lang: file.lang, test: file.test, doc: doc || null });
     });
     for (const [a, b, n] of A.calls || []) {
       if (!nodes.has('m:' + a) || !nodes.has('m:' + b)) continue;
@@ -239,6 +241,7 @@ function buildModel() {
       while (c.kind === 'dir' && c.children.length === 1 && c.children[0].kind === 'dir') {
         const only = c.children[0];
         only.label = c.label + '/' + only.label;
+        only.doc ||= c.doc;
         only.parent = n.id;
         nodes.delete(c.id);
         // keep "expanded" stable when a folded id disappears
@@ -255,6 +258,7 @@ function buildModel() {
     root.children = only.children;
     for (const c of root.children) c.parent = root.id;
     root.label = only.label;
+    root.doc ||= only.doc;
     root.path = only.path;
     nodes.delete(only.id);
     // edges to that directory now point to the root container
@@ -341,12 +345,44 @@ function computeVisible() {
 const P = { pad: 22, head: 44, gapX: 28, gapY: 70, isoGap: 56 };
 const F_TITLE = `600 13px ${FONT}`, F_SUB = `400 11px ${FONT}`, F_FILE = `500 12.5px ${FONT}`;
 
+const F_DOC = `400 11px ${FONT}`, DOC_LH = 14, DOC_LINES = 2, DOC_W = 280;
+/** Description of a node from the code's comments, when they are shown. */
+const docOf = n => prefs.docs && n.doc ? n.doc : null;
+/** Word-wrapped description lines that fit into width w (the last one ends with … when cut). */
+function docLines(n, w) {
+  const d = docOf(n);
+  if (!d) return [];
+  const key = d + '|' + w;
+  if (n._docKey === key) return n._docLines;
+  const words = d.split(/\s+/), out = [];
+  let cur = '';
+  for (let i = 0; i < words.length; i++) {
+    const t = cur ? cur + ' ' + words[i] : words[i];
+    if (textW(t, F_DOC) <= w || !cur) { cur = t; continue; }
+    out.push(cur); cur = words[i];
+    if (out.length === DOC_LINES) { cur = null; break; }
+  }
+  if (cur) out.push(cur);
+  if (cur === null || out.length > DOC_LINES) {
+    out.length = DOC_LINES;
+    out[DOC_LINES - 1] = fitText(out[DOC_LINES - 1] + ' …………', w, F_DOC).replace(/\s*…+$/, '…');
+  }
+  out.forEach((l, i) => { if (textW(l, F_DOC) > w) out[i] = fitText(l, w, F_DOC); });
+  n._docKey = key; n._docLines = out;
+  return out;
+}
+/** Text inset of the description in a leaf of width w. */
+const docInset = n => n.kind === 'fn' ? 28 : n.kind === 'file' && !isFolder(n) ? 30 : 16;
 function leafSize(n) {
-  if (n.kind === 'fn') return { w: clamp(textW(n.label, F_FILE) + 70, 120, 280), h: 36 };
-  if (n.kind === 'file' && !isFolder(n)) return { w: clamp(textW(n.label, F_FILE) + 78, 150, 280), h: 42 };
+  const hasDoc = !!docOf(n) && n.kind !== 'ext';
+  const extra = w => docLines(n, w - docInset(n) - 12).length * DOC_LH;
+  let w;
+  if (n.kind === 'fn') { w = clamp(textW(n.label, F_FILE) + 70, hasDoc ? DOC_W : 120, 300); return { w, h: hasDoc ? 30 + extra(w) + 6 : 36 }; }
+  if (n.kind === 'file' && !isFolder(n)) { w = clamp(textW(n.label, F_FILE) + 78, hasDoc ? DOC_W : 150, 300); return { w, h: hasDoc ? 34 + extra(w) + 6 : 42 }; }
   if (n.kind === 'ext') return { w: clamp(textW(n.label, F_FILE) + 34, 110, 240), h: 34 };
   const sub = subLabel(n);
-  return { w: clamp(Math.max(textW(n.label, F_TITLE) + 64, textW(sub, F_SUB) + 34), 170, 300), h: 64 };
+  w = clamp(Math.max(textW(n.label, F_TITLE) + 64, textW(sub, F_SUB) + 34), hasDoc ? DOC_W + 20 : 170, 300);
+  return { w, h: 64 + (hasDoc ? extra(w) + 2 : 0) };
 }
 function subLabel(n) {
   if (n.kind === 'extroot') return plural(n.children.length, 'balíček', 'balíčky', 'balíčků');
@@ -553,6 +589,11 @@ function drawGroup(n) {
   title.textContent = fitText(n.label, n.w - 150, F_TITLE);
   const t = el('text', { class: 'sub', x: 32 + textW(title.textContent, F_TITLE) + 10, y: 23.5 }, head);
   t.textContent = subLabel(n);
+  const d = docOf(n);
+  if (d) {
+    const x = 32 + textW(title.textContent, F_TITLE) + 10 + textW(t.textContent, F_SUB) + 14, room = n.w - x - 40;
+    if (room > 60) { const dt = el('text', { class: 'doc', x, y: 23.5 }, head); dt.textContent = fitText(d, room, F_DOC); }
+  }
   toggleBtn(head, n.w - 22, 19, true, n.id);
 }
 
@@ -566,18 +607,23 @@ function drawLeaf(n) {
     el('rect', { class: 'stripe', x: 0, y: 0, width: 4, height: n.h, rx: 2, fill: roleColor(n) }, g);
     const glyph = el('text', { class: 'fn-glyph', x: 13, y: n.h / 2 + 4.5, fill: langColor(n.lang) }, g);
     glyph.textContent = n.fname === '‹modul›' ? '▸' : 'ƒ';
-    const lines = el('text', { class: 'file-lines', x: n.w - 10, y: n.h / 2 + 4, 'text-anchor': 'end' }, g);
+    const dl = docLines(n, n.w - docInset(n) - 12), ty = dl.length ? 20 : n.h / 2 + 4.5;
+    glyph.setAttribute('y', ty);
+    const lines = el('text', { class: 'file-lines', x: n.w - 10, y: ty - 0.5, 'text-anchor': 'end' }, g);
     lines.textContent = 'ř. ' + n.line;
-    const t = el('text', { class: 'file-name', x: 28, y: n.h / 2 + 4.5 }, g);
+    const t = el('text', { class: 'file-name', x: 28, y: ty }, g);
     t.textContent = fitText(n.label, n.w - 44 - textW(lines.textContent, `400 11px ${FONT}`), F_FILE);
+    drawDoc(g, dl, 28, ty + 16);
   } else if (n.kind === 'file' && !isFolder(n)) {
     el('rect', { class: 'card', width: n.w, height: n.h, rx: 8 }, g);
     el('rect', { class: 'stripe', x: 0, y: 0, width: 4, height: n.h, rx: 2, fill: roleColor(n) }, g);
-    el('circle', { cx: 18, cy: n.h / 2, r: 4, fill: langColor(n.lang) }, g);
-    const lines = el('text', { class: 'file-lines', x: n.w - 10, y: n.h / 2 + 4, 'text-anchor': 'end' }, g);
+    const dl = docLines(n, n.w - docInset(n) - 12), ty = dl.length ? 22 : n.h / 2 + 4.5;
+    el('circle', { cx: 18, cy: ty - 4.5, r: 4, fill: langColor(n.lang) }, g);
+    const lines = el('text', { class: 'file-lines', x: n.w - 10, y: ty - 0.5, 'text-anchor': 'end' }, g);
     lines.textContent = fmt(n.lines);
-    const t = el('text', { class: 'file-name', x: 30, y: n.h / 2 + 4.5 }, g);
+    const t = el('text', { class: 'file-name', x: 30, y: ty }, g);
     t.textContent = fitText(n.label, n.w - 46 - textW(lines.textContent, `400 11px ${FONT}`), F_FILE);
+    drawDoc(g, dl, 30, ty + 17);
   } else if (n.kind === 'ext') {
     el('rect', { class: 'card', width: n.w, height: n.h, rx: n.h / 2 }, g);
     const t = el('text', { class: 'file-name', x: n.w / 2, y: n.h / 2 + 4.5, 'text-anchor': 'middle' }, g);
@@ -591,6 +637,9 @@ function drawLeaf(n) {
     t.textContent = fitText(n.label, n.w - 54, F_TITLE);
     const s = el('text', { class: 'sub', x: 16, y: 42 }, g);
     s.textContent = fitText(subLabel(n), n.w - 26, F_SUB);
+    const dl = docLines(n, n.w - docInset(n) - 12);
+    drawDoc(g, dl, 16, 59);
+    const barY = 51 + (dl.length ? dl.length * DOC_LH + 2 : 0);
     // language bar
     if (n.kind === 'dir' || n.kind === 'file') {
       const total = n.lines || 1;
@@ -599,7 +648,7 @@ function drawLeaf(n) {
       for (const [l, c] of Object.entries(n.langs).sort((a, b) => b[1] - a[1])) {
         const w = Math.max(1.5, (c / total) * bw);
         if (x + w > 16 + bw + 0.5) break;
-        el('rect', { x, y: 51, width: w, height: 4, fill: langColor(l) }, g);
+        el('rect', { x, y: barY, width: w, height: 4, fill: langColor(l) }, g);
         x += w;
       }
     }
@@ -607,6 +656,11 @@ function drawLeaf(n) {
   }
 }
 
+function drawDoc(g, lines, x, y) {
+  if (!lines.length) return;
+  const t = el('text', { class: 'doc', x, y }, g);
+  lines.forEach((l, i) => { const s = el('tspan', { x, dy: i ? DOC_LH : 0 }, t); s.textContent = l; });
+}
 function toggleBtn(parent, cx, cy, open, id) {
   const b = el('g', { class: 'toggle-btn', 'data-toggle': id, transform: `translate(${cx},${cy})` }, parent);
   el('circle', { r: 9 }, b);
@@ -836,6 +890,7 @@ function showNodeTooltip(n, ev) {
   else if (n.kind === 'file' && isFolder(n)) html += `<br><small>${subLabel(n)}${isContainer(n) ? '' : ' · dvojklik rozbalí'}</small>`;
   else if (n.kind === 'file') html += `<br><small>${langName(n.lang)} · ${linesLabel(n.lines)} · ${ROLES[n.role].name}</small>`;
   else if (n.kind === 'dir') html += `<br><small>${subLabel(n)} · ${ROLES[n.role].name}${isContainer(n) ? '' : ' · dvojklik rozbalí'}</small>`;
+  if (n.doc) html += `<div class="tt-doc">${esc(n.doc)}</div>`;
   showTooltip(html, ev);
 }
 function showEdgeTooltip(eid, ev) {
@@ -912,6 +967,7 @@ const COMMANDS = {
   'mode-deps': () => setMode('deps'),
   'mode-calls': () => setMode('calls'),
   'toggle-grid': () => { prefs.grid = !prefs.grid; savePrefs(); applyView(); },
+  'toggle-docs': () => { prefs.docs = !prefs.docs; savePrefs(); render(); toast(prefs.docs ? 'Popisy z komentářů zobrazeny' : 'Popisy z komentářů skryty'); },
   'expand-level': () => expandLevel(),
   'collapse-all': () => { expanded = new Set(); render(); zoomToFit(); },
   'auto-expand': () => { autoExpand(); render(); zoomToFit(); },
@@ -920,7 +976,7 @@ const COMMANDS = {
 };
 function run(cmd) { closeMenus(); COMMANDS[cmd]?.(); syncChecks(); }
 function syncChecks() {
-  const on = { 'toggle-tests': prefs.tests, 'toggle-ext': prefs.ext, 'toggle-isolated': showIsolated(), 'toggle-grid': prefs.grid, 'mode-deps': !CALLS(), 'mode-calls': CALLS() };
+  const on = { 'toggle-tests': prefs.tests, 'toggle-ext': prefs.ext, 'toggle-isolated': showIsolated(), 'toggle-grid': prefs.grid, 'toggle-docs': prefs.docs, 'mode-deps': !CALLS(), 'mode-calls': CALLS() };
   document.body.classList.toggle('mode-calls', CALLS());
   for (const [cmd, v] of Object.entries(on)) $$(`[data-cmd="${cmd}"]`).forEach(b => b.classList.toggle('on', v));
 }
@@ -997,6 +1053,7 @@ document.addEventListener('keydown', ev => {
   if (ev.key === '1') run('mode-deps');
   else if (ev.key === '2') run('mode-calls');
   else if (ev.key === 't' || ev.key === 'T') run('toggle-tests');
+  else if (ev.key === 'd' || ev.key === 'D') run('toggle-docs');
   else if ((ev.key === 'e' || ev.key === 'E') && !CALLS()) run('toggle-ext');
   else if (ev.key === ']') run('expand-level');
   else if (ev.key === '[') run('collapse-all');
@@ -1039,16 +1096,18 @@ function renderTree() {
     const hits = [];
     for (const n of nodes.values()) {
       if (n === root || n.kind === 'extroot') continue;
-      const hay = (n.path || n.label).toLowerCase();
+      const hay = (n.kind === 'fn' ? n.path + ' ' + (n.cls ? n.cls + '.' : '') + n.label : n.path || n.label).toLowerCase();
       if (hay.includes(q)) hits.push(n);
+      else if (n.doc && n.doc.toLowerCase().includes(q)) { n._docHit = true; hits.push(n); }
     }
-    hits.sort((a, b) => (a.label.toLowerCase().startsWith(q) ? 0 : 1) - (b.label.toLowerCase().startsWith(q) ? 0 : 1) || a.depth - b.depth || a.label.localeCompare(b.label));
+    hits.sort((a, b) => (a._docHit ? 1 : 0) - (b._docHit ? 1 : 0) || (a.label.toLowerCase().startsWith(q) ? 0 : 1) - (b.label.toLowerCase().startsWith(q) ? 0 : 1) || a.depth - b.depth || a.label.localeCompare(b.label));
     for (const n of hits.slice(0, 150)) {
       const where = n.kind === 'fn' ? `${n.path}:${n.line}` : n.path;
       items.push(h('div', { class: 'ti search-hit' + (selected === n.id ? ' selected' : ''), style: { paddingLeft: '8px' }, onclick: () => goTo(n.id) },
         h('span', { class: 'dot' + (n.kind === 'file' || n.kind === 'fn' ? ' file' : ''), style: { background: n.kind === 'file' || n.kind === 'fn' ? langColor(n.lang) : roleColor(n) } }),
-        h('span', { class: 'nm' }, (n.cls ? n.cls + '.' : '') + n.label, where && where !== n.label ? h('span', { class: 'path' }, where) : null)));
+        h('span', { class: 'nm' }, (n.cls ? n.cls + '.' : '') + n.label, n._docHit ? h('span', { class: 'path doc-hit' }, n.doc) : where && where !== n.label ? h('span', { class: 'path' }, where) : null)));
     }
+    for (const n of hits) delete n._docHit;
     if (!hits.length) items.push(h('div', { class: 'tree-empty' }, 'Nic nenalezeno'));
     else if (hits.length > 150) items.push(h('div', { class: 'tree-empty' }, `… a dalších ${fmt(hits.length - 150)}`));
   } else {
@@ -1114,6 +1173,7 @@ function renderInspector() {
   if (link) actions.push(h('a', { class: 'doc-btn', href: link, target: '_blank', rel: 'noopener' }, 'Otevřít zdroj ↗'));
 
   const secs = [];
+  if (n.doc) secs.push(h('div', { class: 'in-sec in-doc', title: 'Popis z komentáře v kódu' }, n.doc));
   if (n.kind === 'fn' || n.kind === 'cls') {
     secs.push(h('div', { class: 'in-sec' }, h('div', { class: 'in-stats' },
       n.kind === 'fn' ? h('span', {}, 'řádek ', h('b', {}, fmt(n.line))) : h('span', {}, h('b', {}, fmt(n.fns)), ' metod'),
@@ -1454,6 +1514,7 @@ async function init() {
   $('#repo-branch').textContent = A.repo?.branch || '';
   $('#repo-branch').title = 'větev';
   if (CALLS() && !A.functions) { mode = 'deps'; toast('Analýza je ze starší verze bez volání: použijte File › Znovu analyzovat'); }
+  else if ((A.version || 1) < 3) toast('Analýza je ze starší verze bez popisů z komentářů: použijte File › Znovu analyzovat');
   syncChecks();
   buildModel();
   const restored = loadUi();
