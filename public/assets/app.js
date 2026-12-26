@@ -522,14 +522,14 @@ function placeLayered(kids, edgeMap) {
     }
     return hgt[v];
   };
-  const layers = [];
+  const layers = [], layerTier = [];
   for (const t of [...new Set(linked.map(v => tier[v]))].sort((a, b) => a - b)) {
     const band = linked.filter(v => tier[v] === t);
     let maxH = 0;
     for (const v of band) maxH = Math.max(maxH, height(v));
     const L = Array.from({ length: maxH + 1 }, () => []);
     for (const v of band) L[maxH - hgt[v]].push(v);
-    layers.push(...L.filter(x => x.length));
+    for (const x of L) if (x.length) { layers.push(x); layerTier.push(t); }
   }
 
   // ordering: barycenter sweeps
@@ -547,10 +547,24 @@ function placeLayered(kids, edgeMap) {
     }
   }
 
-  // wrap wide layers into several rows
+  // Rows: consecutive layers share a row while it is not too wide, so short chains read left to right
+  // instead of making the diagram tall; a tier always starts a new row and wide layers wrap.
   const area = kids.reduce((s, k) => s + (k.w + P.gapX) * (k.h + P.gapY), 0);
-  const maxRow = Math.max(900, Math.sqrt(area) * 1.9, ...kids.map(k => k.w));
+  const maxRow = Math.max(700, Math.sqrt(area * 3.2), ...kids.map(k => k.w));
   const rows = [];
+  let cur = [], cw = 0, curTier = -1;
+  const flush = () => { if (cur.length) rows.push(cur); cur = []; cw = 0; };
+  layers.forEach((L, li) => {
+    const lw = L.reduce((s, v) => s + kids[v].w, 0) + P.gapX * (L.length - 1);
+    if (layerTier[li] !== curTier || (cur.length && cw + P.gapX + lw > maxRow)) flush();
+    curTier = layerTier[li];
+    for (const v of L) {
+      const w = kids[v].w;
+      if (cur.length && cw + P.gapX + w > maxRow) flush();
+      cw += (cur.length ? P.gapX : 0) + w; cur.push(v);
+    }
+  });
+  flush();
   const wrapInto = (list, target, gap) => {
     let cur = [], cw = 0;
     for (const v of list) {
@@ -560,7 +574,6 @@ function placeLayered(kids, edgeMap) {
     }
     if (cur.length) target.push(cur);
   };
-  for (const L of layers) wrapInto(L, rows, P.gapX);
   const isoRows = [];
   iso.sort((x, y) => tier[x] - tier[y] || kindRank(kids[x]) - kindRank(kids[y]) || kids[x].label.localeCompare(kids[y].label));
   wrapInto(iso, isoRows, 16);
@@ -737,8 +750,15 @@ function edgePath(e) {
     const d = Math.max(30, (sy - ty) * 0.5);
     return { d: `M${e.sx},${sy} C${e.sx},${sy - d} ${e.tx},${ty + d} ${e.tx},${ty}`, end: [e.tx, ty, -Math.PI / 2] };
   }
-  // side by side
+  // side by side: neighbours get a short horizontal curve, boxes further apart an arc above the row
   const right = b.x > a.x;
+  const gap = right ? b.x - (a.x + a.w) : a.x - (b.x + b.w);
+  if (gap > P.gapX * 1.6) {
+    const sx = right ? a.x + a.w * 0.75 : a.x + a.w * 0.25, tx = right ? b.x + b.w * 0.25 : b.x + b.w * 0.75;
+    const top = Math.min(a.y, b.y), lift = Math.min(P.gapY * 0.75, 22 + gap * 0.06);
+    const ty = b.y - 7;
+    return { d: `M${sx},${a.y} C${sx},${top - lift} ${tx},${top - lift} ${tx},${ty}`, end: [tx, ty, Math.PI / 2] };
+  }
   const sx = right ? a.x + a.w : a.x, tx = right ? b.x - 7 : b.x + b.w + 7;
   const sy = a.y + a.h / 2, ty = b.y + Math.min(b.h / 2, 22);
   const d = Math.max(30, Math.abs(tx - sx) * 0.4) * (right ? 1 : -1);
@@ -752,7 +772,7 @@ function drawEdges() {
     if (e.hidden) continue;
     const id = 'e:' + e.a + '|' + e.b;
     const cls = ['edge'];
-    if (e.dir === 'up') cls.push('up');
+    if (e.dir === 'up' || (e.dir === 'side' && nodes.get(e.b).x < nodes.get(e.a).x)) cls.push('up');
     if (e.b.startsWith('x:')) cls.push('ext');
     if (selected === id) cls.push('selected');
     const g = el('g', { class: cls.join(' '), 'data-edge': id }, layerEdges);
