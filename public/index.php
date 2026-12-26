@@ -110,6 +110,12 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
 
 <aside id="inspector" class="panel" hidden></aside>
 
+<section id="code-view" class="panel" hidden>
+  <div id="cv-resize" title="Táhnutím změníte výšku"></div>
+  <div id="cv-head"></div>
+  <div id="cv-body"></div>
+</section>
+
 <div id="toolbar" class="panel needs-data">
   <button class="tool" data-cmd="collapse-all" data-tip="Sbalit vše  [">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4l4 4 4-4M8 20l4-4 4 4"/></svg>
@@ -172,5 +178,6 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
 </dialog>
 
 <script src="/assets/app.js?v=<?= $v('app.js') ?>"></script>
+<script src="/assets/code.js?v=<?= $v('code.js') ?>"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../src/repo.php';
 require_once __DIR__ . '/../src/analyze.php';
 require_once __DIR__ . '/../src/store.php';
+require_once __DIR__ . '/../src/sources.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -10,7 +11,7 @@ header('X-Content-Type-Options: nosniff');
 
 function reply(mixed $data, int $code = 200): never {
     http_response_code($code);
-    echo is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    echo is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
 function fail(string $msg, int $code = 400): never { reply(['error' => $msg], $code); }
@@ -34,6 +35,12 @@ try {
             if ($raw === null) fail('Analýza neexistuje.', 404);
             reply($raw);
 
+        case 'GET source':
+            $f = (string)($_GET['f'] ?? '');
+            $text = ctype_digit($f) ? sources_get((string)($_GET['id'] ?? ''), (int)$f) : null;
+            if ($text === null) fail('Zdrojový kód tohoto souboru není uložený. Znovu analyzujte repozitář.', 404);
+            reply(['text' => $text]);
+
         case 'POST analyze':
             [$cloneUrl, $displayUrl, $name] = repo_parse_url((string)($body['url'] ?? ''));
             $branch = trim((string)($body['branch'] ?? '')) ?: null;
@@ -54,6 +61,8 @@ try {
                     'commitDate' => $info['commitDate'],
                     'analyzedAt' => gmdate('c'),
                 ]);
+                try { $analysis['sources'] = sources_save($id, $work, $analysis['files']); }
+                catch (Throwable $e) { error_log('codeBoard sources: ' . $e); $analysis['sources'] = 0; }
             } finally {
                 cb_rrmdir($work);
                 @unlink($work . '.zip');
@@ -63,6 +72,7 @@ try {
 
         case 'POST delete':
             if (!store_delete((string)($body['id'] ?? ''))) fail('Analýza neexistuje.', 404);
+            sources_delete((string)$body['id']);
             reply(['ok' => true]);
 
         default:

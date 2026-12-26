@@ -812,7 +812,8 @@ function freeArea() {
   const r = svg.getBoundingClientRect();
   const left = $('#sidebar').offsetParent ? 312 : 0;
   const right = inspector.hidden ? 0 : 354;
-  return { x: left, y: 64, w: r.width - left - right, h: r.height - 64 - 80 };
+  const code = document.body.classList.contains('code-open') ? $('#code-view').offsetHeight + 12 : 0;
+  return { x: left, y: 64, w: r.width - left - right, h: Math.max(120, r.height - 64 - 80 - code) };
 }
 function centerOn(wx, wy) {
   const f = freeArea();
@@ -936,6 +937,7 @@ svg.addEventListener('dblclick', ev => {
   if (!nodeEl || ev.target.closest('[data-toggle]')) return;
   const n = nodes.get(nodeEl.dataset.id);
   if (n && isFolder(n)) toggle(n.id);
+  else if (n && (n.kind === 'file' || n.kind === 'fn')) openCode(n);
 });
 
 function showNodeTooltip(n, ev) {
@@ -981,8 +983,14 @@ function toggle(id, open) {
   if (n.kind === 'extroot' && open && !prefs.ext) prefs.ext = true;
   render({ keep: id });
 }
+/** While the source panel is open it follows the selection. */
+function syncCode(id) {
+  const n = id && nodes.get(id);
+  if (n && (n.kind === 'file' || n.kind === 'fn' || n.kind === 'cls') && !$('#code-view').hidden) openCode(n);
+}
 function select(id) {
   selected = id;
+  syncCode(id);
   $$('.selected', svg).forEach(x => x.classList.remove('selected'));
   if (id?.startsWith('e:')) layerEdges.querySelector(`[data-edge="${CSS.escape(id)}"]`)?.classList.add('selected');
   else if (id) svg.querySelector(`.node[data-id="${CSS.escape(id)}"], .group[data-id="${CSS.escape(id)}"]`)?.classList.add('selected');
@@ -999,6 +1007,7 @@ function goTo(id) {
   selected = id;
   render();
   revealNode(id);
+  syncCode(id);
 }
 function expandLevel() {
   const cands = [];
@@ -1094,7 +1103,7 @@ $('#copy-link').addEventListener('click', async () => {
 });
 
 document.addEventListener('keydown', ev => {
-  if (ev.target.closest('input, textarea') || startDialog.open) {
+  if (ev.target.closest('input, textarea, select') || startDialog.open) {
     if (ev.key === 'Escape' && ev.target === searchInput) { searchInput.value = ''; renderTree(); searchInput.blur(); }
     return;
   }
@@ -1112,6 +1121,7 @@ document.addEventListener('keydown', ev => {
   else if (ev.key === '2') run('mode-calls');
   else if (ev.key === 't' || ev.key === 'T') run('toggle-tests');
   else if (ev.key === 'd' || ev.key === 'D') run('toggle-docs');
+  else if ((ev.key === 'c' || ev.key === 'C') && selected && nodes.has(selected)) openCode(nodes.get(selected));
   else if ((ev.key === 'e' || ev.key === 'E') && !CALLS()) run('toggle-ext');
   else if (ev.key === ']') run('expand-level');
   else if (ev.key === '[') run('collapse-all');
@@ -1228,6 +1238,7 @@ function renderInspector() {
   const actions = [];
   if (isFolder(n) && n !== root) actions.push(h('button', { class: 'doc-btn', onclick: () => toggle(n.id) }, isContainer(n) ? 'Sbalit' : 'Rozbalit'));
   if (n.parent && n.parent !== root.id) actions.push(h('button', { class: 'doc-btn', onclick: () => { toggle(n.parent, false); select(n.parent); } }, 'Sbalit nadřazenou'));
+  if (n.kind === 'fn' || n.kind === 'cls' || n.kind === 'file') actions.push(h('button', { class: 'doc-btn', title: 'Zdrojový kód (C)', onclick: () => openCode(n) }, 'Zdrojový kód'));
   if (offsets.has(n.id)) actions.push(h('button', { class: 'doc-btn', onclick: () => { offsets.delete(n.id); render(); } }, 'Vrátit na místo'));
   if (link) actions.push(h('a', { class: 'doc-btn', href: link, target: '_blank', rel: 'noopener' }, 'Otevřít zdroj ↗'));
 

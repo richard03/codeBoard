@@ -13,6 +13,10 @@ Boxy nesou i krátký popis z komentářů v kódu, pokud tam nějaké jsou (kl�
 komentář nad definicí nebo o docstring, u souborů o hlavičkový komentář a u složek o popis z `package.json`/`Cargo.toml`,
 první odstavec README nebo dokumentaci balíčku. Celý popis je v tooltipu a v inspektoru a dá se podle něj i hledat.
 
+Zdrojový kód souboru, třídy nebo funkce se otevře dvojklikem na soubor či funkci, tlačítkem „Zdrojový kód“
+v inspektoru nebo klávesou C. Panel dole zvýrazňuje syntaxi, označí řádky vybrané funkce a sleduje výběr
+v diagramu. Kód se ukládá při analýze do `data/sources/<id>/` (komprimovaně, jen soubory z grafu).
+
 Stejný stack a vzhled jako FlowArchitect: PHP 8 + čisté JS + SVG, bez build kroku.
 
 ## Spuštění
@@ -30,5 +34,6 @@ Analýzy se ukládají do `data/analyses/*.json`, klony do `data/work/` a po ana
 - `src/calls.php` – graf volání: definice funkcí, volání v jejich tělech a jejich přiřazení
 - `src/docs.php` – popisy z komentářů (doc komentáře, docstringy, hlavičky souborů, README složek)
 - `src/tech.php` – rozpoznání frameworků a infrastruktury z manifestů
-- `src/store.php`, `public/api.php` – uložení a API (`list`, `get`, `analyze`, `delete`)
+- `src/store.php`, `src/sources.php`, `public/api.php` – uložení analýz a zdrojáků, API (`list`, `get`, `source`, `analyze`, `delete`)
+- `public/assets/code.js` – prohlížeč zdrojového kódu se zvýrazněním syntaxe
 - `public/assets/app.js` – oba pohledy, strom modulů, vrstvené rozložení, plátno, inspektor, exporty (SVG, PNG, Mermaid, JSON)
