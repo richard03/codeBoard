@@ -1041,7 +1041,6 @@ function expandLevel() {
 const COMMANDS = {
   new: () => openStart(),
   reanalyze: () => reanalyze(),
-  delete: () => deleteAnalysis(),
   'export-svg': () => exportSvg(),
   'export-png': () => exportPng(),
   'export-mermaid': () => exportMermaid(),
@@ -1574,12 +1573,6 @@ function reanalyze() {
   $('#sd-branch').value = A.repo.requestedBranch || '';
   openStart();
   analyze(A.repo.url, A.repo.requestedBranch || '', true);
-}
-async function deleteAnalysis() {
-  if (!analysisId) return;
-  if (!confirm(`Smazat analýzu ${A.repo?.name}? Odkaz na ni přestane fungovat.`)) return;
-  try { await api('delete', { body: { id: analysisId } }); location.assign('/'); }
-  catch (e) { toast(e.message); }
 }
 
 async function init() {

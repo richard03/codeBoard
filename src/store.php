@@ -23,16 +23,32 @@ function store_save(string $id, array $analysis): void {
     $tmp = store_path($id) . '.tmp' . bin2hex(random_bytes(4));
     file_put_contents($tmp, $json);
     rename($tmp, store_path($id));
+    store_mark_used($id, true);
+}
+
+/* When an analysis was last opened, for the disk quota (data/analyses/<id>.used; its mtime, updated at most hourly). */
+function store_mark_used(string $id, bool $always = false): void {
+    $m = cb_data_dir('analyses') . '/' . $id . '.used';
+    if ($always || !is_file($m) || filemtime($m) < time() - 3600) @touch($m);
+}
+
+function store_last_used(string $id): int {
+    return (int)(@filemtime(cb_data_dir('analyses') . '/' . $id . '.used') ?: @filemtime(store_path($id)));
 }
 
 function store_load_raw(string $id): ?string {
     if (!store_valid_id($id)) return null;
     $p = store_path($id);
-    return is_file($p) ? (string)file_get_contents($p) : null;
+    if (!is_file($p)) return null;
+    store_mark_used($id);
+    return (string)file_get_contents($p);
 }
 
+/** Used only by the disk quota (src/limits.php): users cannot delete analyses. */
 function store_delete(string $id): bool {
-    return store_valid_id($id) && is_file(store_path($id)) && unlink(store_path($id));
+    if (!store_valid_id($id) || !is_file(store_path($id))) return false;
+    @unlink(cb_data_dir('analyses') . '/' . $id . '.used');
+    return unlink(store_path($id));
 }
 
 /** Short summaries of stored analyses, newest first. */

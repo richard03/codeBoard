@@ -4,7 +4,8 @@ require_once __DIR__ . '/config.php';
 
 /**
  * Accepts "https://host/owner/repo(.git)", "host/owner/repo" and the GitHub shorthand "owner/repo".
- * Returns [cloneUrl, displayUrl (without credentials), name].
+ * Only public repositories: an address with a user name or password is refused, so nothing secret is ever stored.
+ * Returns [cloneUrl, displayUrl, name, ips] where ips are the checked public addresses of the host.
  */
 function repo_parse_url(string $input): array {
     $u = trim($input);
@@ -27,16 +28,21 @@ function repo_parse_url(string $input): array {
     if (in_array($host, ['github.com', 'gitlab.com', 'bitbucket.org'], true)) {
         $path = preg_replace('~^(/[^/]+/[^/]+?)(?:\.git)?(?:/(?:-/)?(?:tree|blob|src|commits?)/.*)?$~', '$1', $path);
     }
-    repo_check_host($host);
+    if (isset($p['user']) || isset($p['pass'])) {
+        throw new InvalidArgumentException('Adresa nesmí obsahovat jméno, heslo ani token: analyzovat jde jen veřejné repozitáře.');
+    }
+    $ips = repo_check_host($host);
 
-    $cred = isset($p['user']) ? rawurlencode(rawurldecode($p['user'])) . (isset($p['pass']) ? ':' . rawurlencode(rawurldecode($p['pass'])) : '') . '@' : '';
     $display = 'https://' . $host . preg_replace('~\.git$~', '', $path);
     $name = basename(preg_replace('~\.git$~', '', $path));
-    return ['https://' . $cred . $host . $path, $display, $name];
+    return ['https://' . $host . $path, $display, $name, $ips];
 }
 
-/** Refuses hosts that resolve to private, loopback or reserved addresses (SSRF). */
-function repo_check_host(string $host): void {
+/**
+ * Refuses hosts that resolve to private, loopback or reserved addresses (SSRF). Returns the checked addresses:
+ * git is then told to connect only to them, so a second DNS answer cannot point it into the internal network.
+ */
+function repo_check_host(string $host): array {
     if (filter_var($host, FILTER_VALIDATE_IP)) {
         $ips = [$host];
     } else {
@@ -50,6 +56,7 @@ function repo_check_host(string $host): void {
             throw new InvalidArgumentException("Adresa $host vede do neveřejné sítě; ta není povolena.");
         }
     }
+    return array_values(array_unique($ips));
 }
 
 /** Runs a command without a shell. Returns [exitCode, stdout, stderr]. */
@@ -112,29 +119,63 @@ function repo_git_env(string $home): array {
  * Downloads the repository into $dest (must not exist). Returns ['branch' => ..., 'commit' => ...].
  * Uses git when available, otherwise a ZIP archive (GitHub and GitLab only).
  */
-function repo_fetch(string $cloneUrl, ?string $branch, string $dest): array {
+function repo_fetch(string $cloneUrl, ?string $branch, string $dest, array $ips = []): array {
     if ($branch !== null && $branch !== '' && !preg_match('~^(?!-)[\w./-]{1,200}$~', $branch)) {
         throw new InvalidArgumentException('Neplatný název větve.');
     }
     $branch = $branch ?: null;
-    if (repo_git_available()) return repo_fetch_git($cloneUrl, $branch, $dest);
+    if (repo_git_available()) {
+        try {
+            return repo_fetch_git($cloneUrl, $branch, $dest, $ips);
+        } catch (RepoRedirectException $e) {
+            // Redirects are not followed; GitLab and others redirect "/owner/repo" to "/owner/repo.git".
+            if (str_ends_with($cloneUrl, '.git')) throw new RuntimeException($e->getMessage());
+            cb_rrmdir($dest);
+            try { return repo_fetch_git($cloneUrl . '.git', $branch, $dest, $ips); }
+            catch (RepoRedirectException $e2) { throw new RuntimeException($e2->getMessage()); }
+        }
+    }
     return repo_fetch_zip($cloneUrl, $branch, $dest);
 }
 
-function repo_fetch_git(string $url, ?string $branch, string $dest): array {
+final class RepoRedirectException extends RuntimeException {}
+
+/** git ≥ 2.37 can be told which address to connect to (http.curloptResolve). */
+function repo_git_can_pin(): bool {
+    static $ok = null;
+    if ($ok === null) {
+        try {
+            [, $out] = repo_run(['git', '--version'], repo_git_env(sys_get_temp_dir()), 10);
+            $ok = preg_match('~(\d+)\.(\d+)~', $out, $m) && ((int)$m[1] > 2 || ((int)$m[1] === 2 && (int)$m[2] >= 37));
+        } catch (Throwable) { $ok = false; }
+    }
+    return $ok;
+}
+
+function repo_fetch_git(string $url, ?string $branch, string $dest, array $ips = []): array {
     $env = repo_git_env(dirname($dest));
     $cmd = ['git',
         '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+        '-c', 'http.followRedirects=false',       // a redirect could lead into the internal network
         '-c', 'core.symlinks=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
         '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60',
-        'clone', '--depth', '1', '--single-branch', '--no-tags', '--filter=blob:limit=2m'];
+    ];
+    $host = (string)parse_url($url, PHP_URL_HOST);
+    if ($ips && repo_git_can_pin()) {
+        $addr = implode(',', array_map(fn($ip) => str_contains($ip, ':') ? "[$ip]" : $ip, $ips));
+        array_push($cmd, '-c', "http.curloptResolve=$host:443:$addr");
+    }
+    array_push($cmd, 'clone', '--depth', '1', '--single-branch', '--no-tags', '--filter=blob:limit=2m');
     if ($branch) array_push($cmd, '--branch', $branch);
     array_push($cmd, '--', $url, $dest);
     [$code, , $err] = repo_run($cmd, $env, CB_CLONE_TIMEOUT);
     if ($code !== 0) {
-        $msg = trim(preg_replace('~https://[^@\s]+@~', 'https://***@', $err));
+        $msg = trim($err);
+        if (preg_match('~returned error: 30[1278]~', $msg)) {
+            throw new RepoRedirectException('Server repozitář přesměrovává jinam (třeba po přejmenování). Zadejte jeho aktuální adresu.');
+        }
         if (preg_match('~could not read Username|Authentication failed|not found|404~i', $msg)) {
-            throw new RuntimeException('Repozitář neexistuje nebo je soukromý. U soukromého repozitáře vložte přístupový token do adresy: https://TOKEN@github.com/vlastnik/projekt');
+            throw new RuntimeException('Repozitář neexistuje nebo je soukromý. Analyzovat jde jen veřejné repozitáře.');
         }
         if ($branch && preg_match('~Remote branch .* not found~i', $msg)) throw new RuntimeException("Větev „{$branch}“ v repozitáři není.");
         throw new RuntimeException('git clone selhal: ' . mb_substr($msg, 0, 500));

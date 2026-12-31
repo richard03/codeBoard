@@ -53,7 +53,6 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
             <button class="mi two" data-cmd="export-json"><span>codeBoard JSON<small>kompletní výsledek analýzy</small></span><kbd>.json</kbd></button>
           </div>
         </div>
-        <button class="mi needs-data danger" data-cmd="delete"><span>Smazat analýzu</span></button>
         <div class="sep"></div>
         <div class="mh">Nedávné</div>
         <div id="recent-list"></div>
@@ -161,7 +160,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
         <span>Větev <small>(nepovinné, jinak výchozí)</small></span>
         <input id="sd-branch" name="branch" type="text" placeholder="main" spellcheck="false">
       </label>
-      <p class="hint">Soukromý repozitář: vložte přístupový token do adresy, např. <code>https://TOKEN@github.com/vlastnik/projekt</code>. Token se nikam neukládá.</p>
+      <p class="hint">Analyzovat jde jen veřejné repozitáře.</p>
     </details>
     <p id="sd-error" class="sd-error" hidden></p>
     <div class="sd-actions">

@@ -2,5 +2,8 @@
 Options -Indexes
 DirectoryIndex router.php
 RewriteEngine On
+# PHP under CGI/FPM does not see the Authorization header (MCP key) unless it is passed on.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^ router.php [L,QSA]

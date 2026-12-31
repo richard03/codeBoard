@@ -132,8 +132,6 @@ body:not(.has-data) .needs-data { display: none !important; }
   font: inherit; font-size: 13px; text-align: left; cursor: default; text-decoration: none;
 }
 .mi:hover { background: var(--accent); color: #fff; }
-.mi.danger { color: #fca5a5; }
-.mi.danger:hover { background: #dc2626; color: #fff; }
 .mi > span:first-child { flex: 1; }
 .mi.check > span:nth-child(2) { flex: 1; }
 .mi kbd { font: inherit; font-size: 11px; color: #a1a1aa; }
