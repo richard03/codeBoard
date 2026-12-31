@@ -1,0 +1,7 @@
+# Kořen webu je kořen repozitáře: zdrojáky a data nejsou zvenku dostupné, vše ostatní obslouží public/.
+Options -Indexes
+RewriteEngine On
+RewriteRule ^(src|data|\.github)(/|$) - [F,L]
+RewriteRule ^(README\.md|start\.sh)$ - [F,L]
+RewriteCond %{REQUEST_URI} !^/public/
+RewriteRule ^(.*)$ public/$1 [L]
