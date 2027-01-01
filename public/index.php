@@ -64,10 +64,12 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
         <button class="mi check" data-cmd="toggle-tests"><span class="tick"></span><span>Testy</span><kbd>T</kbd></button>
         <button class="mi check deps-only" data-cmd="toggle-ext"><span class="tick"></span><span>Externí knihovny</span><kbd>E</kbd></button>
         <button class="mi check" data-cmd="toggle-isolated"><span class="tick"></span><span>Prvky bez vazeb</span></button>
+        <button class="mi check" data-cmd="toggle-edges"><span class="tick"></span><span>Spojnice</span><kbd>L</kbd></button>
         <button class="mi check" data-cmd="toggle-docs"><span class="tick"></span><span>Popisy z komentářů</span><kbd>D</kbd></button>
         <button class="mi check" data-cmd="toggle-grid"><span class="tick"></span><span>Mřížka</span></button>
         <div class="sep"></div>
         <button class="mi" data-cmd="expand-level"><span>Rozbalit o úroveň</span><kbd>]</kbd></button>
+        <button class="mi" data-cmd="expand-all"><span>Rozbalit vše</span><kbd>⇧]</kbd></button>
         <button class="mi" data-cmd="collapse-all"><span>Sbalit vše</span><kbd>[</kbd></button>
         <button class="mi" data-cmd="auto-expand"><span>Výchozí rozbalení</span><kbd>R</kbd></button>
         <button class="mi" data-cmd="reset-layout"><span>Zrušit ruční posuny</span></button>
@@ -122,12 +124,18 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
   <button class="tool" data-cmd="expand-level" data-tip="Rozbalit o úroveň  ]">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8l4-4 4 4M8 16l4 4 4-4"/></svg>
   </button>
+  <button class="tool" data-cmd="expand-all" data-tip="Rozbalit vše  ⇧]">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l4-4 4 4M8 11l4-4 4 4M8 13l4 4 4-4M8 17l4 4 4-4"/></svg>
+  </button>
   <button class="tool" data-cmd="auto-expand" data-tip="Výchozí rozbalení  R">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="6" rx="1.5"/><rect x="13" y="14" width="7" height="6" rx="1.5"/><rect x="4" y="14" width="7" height="6" rx="1.5"/><path d="M7.5 10v4M11 17h2"/></svg>
   </button>
   <span class="tool-sep"></span>
   <button class="tool toggle" data-cmd="toggle-tests" data-tip="Testy  T">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 18l-5-9V3M7.5 14h9"/></svg>
+  </button>
+  <button class="tool toggle" data-cmd="toggle-edges" data-tip="Spojnice  L">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="6" r="2.5"/><circle cx="18.5" cy="18" r="2.5"/><path d="M8 6h4a3 3 0 0 1 3 3v6a3 3 0 0 0 3 3"/></svg>
   </button>
   <button class="tool toggle deps-only" data-cmd="toggle-ext" data-tip="Externí knihovny  E">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>

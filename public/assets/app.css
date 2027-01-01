@@ -24,6 +24,8 @@ body:not(.has-data) .needs-data { display: none !important; }
 #canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: default; }
 #canvas.panning, #canvas.moving, #canvas.moving * { cursor: grabbing !important; }
 #canvas.moving .edge { pointer-events: none; }
+#canvas.no-edges .edge { pointer-events: none; }
+#canvas.no-edges .edge:not(.hl) { display: none; }
 
 .node { cursor: pointer; }
 .node .card { fill: #fff; stroke: #cbd5e1; stroke-width: 1.25; }
@@ -35,10 +37,10 @@ body:not(.has-data) .needs-data { display: none !important; }
 .node .sub { font: 400 11px var(--font); fill: #64748b; pointer-events: none; }
 .node .file-name { font: 500 12.5px var(--font); fill: #1e293b; pointer-events: none; }
 .node .file-lines { font: 400 11px var(--font); fill: #94a3b8; pointer-events: none; font-variant-numeric: tabular-nums; }
-.node .toggle-btn circle { fill: #fff; stroke: #cbd5e1; }
-.node .toggle-btn path { stroke: #64748b; stroke-width: 1.5; stroke-linecap: round; }
-.node .toggle-btn:hover circle { fill: var(--accent); stroke: var(--accent); }
-.node .toggle-btn:hover path { stroke: #fff; }
+.toggle-btn circle { fill: #fff; stroke: #cbd5e1; }
+.toggle-btn path { stroke: #64748b; stroke-width: 1.5; stroke-linecap: round; }
+.toggle-btn:hover circle { fill: var(--accent); stroke: var(--accent); }
+.toggle-btn:hover path { stroke: #fff; }
 .node.ext .card { fill: #f8fafc; stroke: #a1a1aa; stroke-dasharray: 4 3; }
 .node.ext.selected .card { stroke: var(--accent); stroke-dasharray: none; }
 .node.file .card { fill: #fff; }

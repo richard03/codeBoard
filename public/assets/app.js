@@ -69,6 +69,7 @@ let A = null;                 // analysis from the server
 let nodes = new Map();        // id → node
 let root = null;
 let leafEdges = [];           // [{ a: nodeId, b: nodeId, n }] at the finest level
+let layoutEdges = [];         // the same for placing boxes: one graph for both views, so boxes keep their place when switching
 let fileExt = new Map();      // file node id → [{ name, eco }]
 let expanded = new Set();
 /** Positions moved by hand: node id → { dx, dy } relative to the automatic layout, inside the parent. */
@@ -77,7 +78,7 @@ let selected = null;          // node id or 'e:<a>|<b>'
 let hovered = null;
 let vis = { edges: [], rep: new Map() };   // what is currently drawn
 let view = { x: 340, y: 90, k: 1 };
-const prefs = Object.assign({ tests: false, ext: false, isolated: true, isolatedCalls: false, grid: true, docs: true }, JSON.parse(localStorage.getItem('cb-prefs') || '{}'));
+const prefs = Object.assign({ tests: false, ext: false, isolated: true, isolatedCalls: false, grid: true, docs: true, edges: true }, JSON.parse(localStorage.getItem('cb-prefs') || '{}'));
 const showIsolated = () => CALLS() ? prefs.isolatedCalls : prefs.isolated;
 const savePrefs = () => localStorage.setItem('cb-prefs', JSON.stringify(prefs));
 
@@ -153,11 +154,8 @@ function buildModel() {
   root = mk('d:', 'dir', A.repo?.name || 'repo', null, { path: '', doc: dirDocs[''] || null });
 
   const fileId = [];
-  const withFns = new Set();
-  if (CALLS()) for (const fn of A.functions || []) withFns.add(fn[0]);
   A.files.forEach((f, i) => {
     if (f.test && !prefs.tests) return;
-    if (CALLS() && !withFns.has(i)) return;
     const parts = f.path.split('/');
     let cur = root;
     for (let k = 0; k < parts.length - 1; k++) {
@@ -222,6 +220,20 @@ function buildModel() {
   }
   leafEdges = [...agg].map(([k, n]) => { const [a, b] = k.split('|'); return { a, b, n }; });
 
+  // Placement uses imports and calls together, between files, whatever the view; inside a file
+  // (calls view only) the calls between its functions order them.
+  const lay = new Map();
+  const addLay = (a, b, n) => { if (a && b && a !== b) lay.set(a + '|' + b, (lay.get(a + '|' + b) || 0) + n); };
+  for (const [from, to, n] of A.edges || []) addLay(fileId[from], typeof to === 'number' ? fileId[to] : (nodes.has('d:' + to) ? 'd:' + to : null), n);
+  const fnFile = (A.functions || []).map(f => f[0]);
+  for (const [a, b, n] of A.calls || []) {
+    const fa = fnFile[a], fb = fnFile[b];
+    if (fa === undefined || fb === undefined) continue;
+    if (fa !== fb) addLay(fileId[fa], fileId[fb], n);
+    else if (CALLS()) addLay(nodes.has('m:' + a) ? 'm:' + a : null, nodes.has('m:' + b) ? 'm:' + b : null, n);
+  }
+  layoutEdges = [...lay].map(([k, n]) => { const [a, b] = k.split('|'); return { a, b, n }; });
+
   // Totals bottom-up, then fold chains of single directories ("src/main/java/com/acme" → one node).
   (function total(n) {
     n.fns = 0;
@@ -255,16 +267,19 @@ function buildModel() {
     }
   })(root);
   // Root with a single directory: show its content directly.
-  while (root.children.length === 1 && root.children[0].kind === 'dir') {
-    const only = root.children[0];
-    root.children = only.children;
+  // (external libraries do not count: the calls view has none and must end up with the same root)
+  for (;;) {
+    const own = root.children.filter(c => c.kind !== 'extroot');
+    if (own.length !== 1 || own[0].kind !== 'dir') break;
+    const only = own[0];
+    root.children = [...only.children, ...root.children.filter(c => c.kind === 'extroot')];
     for (const c of root.children) c.parent = root.id;
     root.label = only.label;
     root.doc ||= only.doc;
     root.path = only.path;
     nodes.delete(only.id);
     // edges to that directory now point to the root container
-    for (const e of leafEdges) { if (e.b === only.id) e.b = root.id; if (e.a === only.id) e.a = root.id; }
+    for (const e of [...leafEdges, ...layoutEdges]) { if (e.b === only.id) e.b = root.id; if (e.a === only.id) e.a = root.id; }
   }
 
   for (const n of nodes.values()) {
@@ -374,17 +389,22 @@ function docLines(n, w) {
   return out;
 }
 /** Text inset of the description in a leaf of width w. */
-const docInset = n => n.kind === 'fn' ? 28 : n.kind === 'file' && !isFolder(n) ? 30 : 16;
+const docInset = n => n.kind === 'fn' ? 28 : n.kind === 'file' ? 30 : 16;
 function leafSize(n) {
   const hasDoc = !!docOf(n) && n.kind !== 'ext';
   const extra = w => docLines(n, w - docInset(n) - 12).length * DOC_LH;
   let w;
   if (n.kind === 'fn') { w = clamp(textW(n.label, F_FILE) + 70, hasDoc ? DOC_W : 120, 300); return { w, h: hasDoc ? 30 + extra(w) + 6 : 36 }; }
-  if (n.kind === 'file' && !isFolder(n)) { w = clamp(textW(n.label, F_FILE) + 78, hasDoc ? DOC_W : 150, 300); return { w, h: hasDoc ? 34 + extra(w) + 6 : 42 }; }
+  // a file is the same card in both views (in the calls view with a button that opens its functions)
+  if (n.kind === 'file') { w = clamp(textW(n.label, F_FILE) + 100, hasDoc ? DOC_W : 170, 300); return { w, h: hasDoc ? 34 + extra(w) + 6 : 42 }; }
   if (n.kind === 'ext') return { w: clamp(textW(n.label, F_FILE) + 34, 110, 240), h: 34 };
-  const sub = subLabel(n);
-  w = clamp(Math.max(textW(n.label, F_TITLE) + 64, textW(sub, F_SUB) + 34), hasDoc ? DOC_W + 20 : 170, 300);
+  w = clamp(Math.max(textW(n.label, F_TITLE) + 64, subW(n) + 34), hasDoc ? DOC_W + 20 : 170, 300);
   return { w, h: 64 + (hasDoc ? extra(w) + 2 : 0) };
+}
+/** Width of the subtitle, the same in both views (a folder shows lines in one and functions in the other). */
+function subW(n) {
+  if (n.kind !== 'dir') return textW(subLabel(n), F_SUB);
+  return Math.max(textW(`${filesLabel(n.files)} · ${linesLabel(n.lines)}`, F_SUB), textW(`${filesLabel(n.files)} · ${fnsLabel(n.fns)}`, F_SUB));
 }
 function subLabel(n) {
   if (n.kind === 'extroot') return plural(n.children.length, 'balíček', 'balíčky', 'balíčků');
@@ -397,19 +417,31 @@ function subLabel(n) {
 function shownChildren(n) {
   return n.children.filter(c => {
     if (c.kind === 'extroot' && !prefs.ext) return false;
-    if (!showIsolated() && !c.__connected) return false;
-    return true;
+    // functions and classes count their drawn calls; files and folders count imports and calls
+    // together, so both views hide the same boxes
+    if (c.kind === 'fn' || c.kind === 'cls') return prefs.isolatedCalls || c.__connected;
+    if (c.kind === 'ext' || c.kind === 'extroot') return prefs.isolated || c.__connected;
+    return prefs.isolated || c.__linked;
   });
 }
 
 function layoutAll() {
   // which boxes take part in some drawn edge (inside a container: whether any descendant does)
-  for (const n of nodes.values()) n.__connected = false;
-  for (const e of vis.edges) for (const id of [e.a, e.b]) for (let n = nodes.get(id); n && !n.__connected; n = n.parent ? nodes.get(n.parent) : null) n.__connected = true;
+  const layAgg = new Map();
+  for (const e of layoutEdges) {
+    const a = vis.rep.get(e.a), b = vis.rep.get(e.b);
+    if (!a || !b || a === b || isAncestor(a, b) || isAncestor(b, a)) continue;
+    layAgg.set(a + '|' + b, (layAgg.get(a + '|' + b) || 0) + e.n);
+  }
+  for (const n of nodes.values()) { n.__connected = false; n.__linked = false; }
+  const mark = (id, flag) => { for (let n = nodes.get(id); n && !n[flag]; n = n.parent ? nodes.get(n.parent) : null) n[flag] = true; };
+  for (const e of vis.edges) { mark(e.a, '__connected'); mark(e.b, '__connected'); }
+  for (const key of layAgg.keys()) for (const id of key.split('|')) mark(id, '__linked');
 
   // edges between siblings of each container (lowest common ancestor)
   const sib = new Map();
-  for (const e of vis.edges) {
+  for (const [key, n] of layAgg) {
+    const [ea, eb] = key.split('|'), e = { a: ea, b: eb, n };
     const pa = chain(e.a), pb = chain(e.b);
     let i = 0;
     while (i < pa.length && i < pb.length && pa[i] === pb[i]) i++;
@@ -421,13 +453,17 @@ function layoutAll() {
   }
 
   (function lay(n) {
-    const kids = shownChildren(n);
-    for (const c of kids) {
+    const all = shownChildren(n);
+    for (const c of all) {
       if (isContainer(c)) lay(c);
       else Object.assign(c, leafSize(c));
     }
+    // external libraries exist only in the dependency view: they go below the rest, which is laid out as in the calls view
+    const xr = all.find(c => c.kind === 'extroot');
+    const kids = xr ? all.filter(c => c !== xr) : all;
     const sizes = placeLayered(kids, sib.get(n.id) || new Map());
-    for (const c of kids) { c.bx = c.rx; c.by = c.ry; }
+    if (xr) { xr.rx = 0; xr.ry = sizes.h ? sizes.h + P.isoGap : 0; sizes.w = Math.max(sizes.w, xr.w); sizes.h = xr.ry + xr.h; }
+    for (const c of all) { c.bx = c.rx; c.by = c.ry; }
     n.cw = sizes.w; n.ch = sizes.h;
     fitContainer(n);
   })(root);
@@ -442,7 +478,7 @@ function fitContainer(n) {
     W = Math.max(W, c.rx + c.w); H = Math.max(H, c.ry + c.h);
   }
   if (n === root) { n.w = W; n.h = H; n.ox = 0; n.oy = 0; return; }
-  const headW = textW(n.label, F_TITLE) + textW(subLabel(n), F_SUB) + 90;
+  const headW = textW(n.label, F_TITLE) + subW(n) + 90;
   n.w = Math.max(W + P.pad * 2, headW, 200);
   n.h = Math.max(H, 20) + P.head + P.pad;
   n.ox = (n.w - W) / 2; n.oy = P.head;
@@ -661,15 +697,17 @@ function drawLeaf(n) {
     const t = el('text', { class: 'file-name', x: 28, y: ty }, g);
     t.textContent = fitText(n.label, n.w - 44 - textW(lines.textContent, `400 11px ${FONT}`), F_FILE);
     drawDoc(g, dl, 28, ty + 16);
-  } else if (n.kind === 'file' && !isFolder(n)) {
+  } else if (n.kind === 'file') {
+    const opens = isFolder(n);
     el('rect', { class: 'card', width: n.w, height: n.h, rx: 8 }, g);
     el('rect', { class: 'stripe', x: 0, y: 0, width: 4, height: n.h, rx: 2, fill: roleColor(n) }, g);
     const dl = docLines(n, n.w - docInset(n) - 12), ty = dl.length ? 22 : n.h / 2 + 4.5;
     el('circle', { cx: 18, cy: ty - 4.5, r: 4, fill: langColor(n.lang) }, g);
-    const lines = el('text', { class: 'file-lines', x: n.w - 10, y: ty - 0.5, 'text-anchor': 'end' }, g);
-    lines.textContent = fmt(n.lines);
+    const lines = el('text', { class: 'file-lines', x: n.w - (opens ? 34 : 10), y: ty - 0.5, 'text-anchor': 'end' }, g);
+    lines.textContent = CALLS() && n.fns ? fmt(n.fns) + ' ƒ' : fmt(n.lines);
+    if (opens) toggleBtn(g, n.w - 17, ty - 4.5, false, n.id);
     const t = el('text', { class: 'file-name', x: 30, y: ty }, g);
-    t.textContent = fitText(n.label, n.w - 46 - textW(lines.textContent, `400 11px ${FONT}`), F_FILE);
+    t.textContent = fitText(n.label, n.w - 46 - (opens ? 24 : 0) - textW(lines.textContent, `400 11px ${FONT}`), F_FILE);
     drawDoc(g, dl, 30, ty + 17);
   } else if (n.kind === 'ext') {
     el('rect', { class: 'card', width: n.w, height: n.h, rx: n.h / 2 }, g);
@@ -997,7 +1035,8 @@ function toggle(id, open) {
   if (open === isOpen) return;
   if (open) expanded.add(id); else {
     expanded.delete(id);
-    for (const x of [...expanded]) if (isAncestor(id, x)) expanded.delete(x);
+    // a class id only exists in the calls view: judge it by its file
+    for (const x of [...expanded]) if (isAncestor(id, nodes.has(x) ? x : x.replace(/^c:(\d+):.*$/, 'f:$1'))) expanded.delete(x);
     if (selected && selected !== id && nodes.has(selected) && isAncestor(id, selected)) selected = id;
   }
   if (n.kind === 'extroot' && open && !prefs.ext) prefs.ext = true;
@@ -1037,6 +1076,26 @@ function expandLevel() {
   render();
   zoomToFit();
 }
+/** Expands level by level down to the leaves; stops early when the drawing would get too big to stay usable. */
+function expandAll() {
+  const MAX_BOXES = 1500;
+  let boxes = 0, levels = 0, stopped = false;
+  (function count(n) { for (const c of shownChildren(n)) { boxes++; if (isContainer(c)) count(c); } })(root);
+  for (;;) {
+    const cands = [];
+    (function walk(n) { for (const c of shownChildren(n)) { if (!isFolder(c) || c.kind === 'extroot') continue; if (expanded.has(c.id)) walk(c); else cands.push(c); } })(root);
+    if (!cands.length) break;
+    const more = cands.reduce((s, c) => s + shownChildren(c).length, 0);
+    if (levels && boxes + more > MAX_BOXES) { stopped = true; break; }
+    cands.forEach(c => expanded.add(c.id));
+    boxes += more; levels++;
+  }
+  if (!levels) return toast('Vše je rozbalené');
+  render();
+  zoomToFit();
+  if (stopped) toast(`Rozbaleno jen do hloubky, kterou jde ještě rozumně vykreslit (${boxes} prvků); dál rozbalte jednotlivé bloky`);
+}
+function applyEdges() { svg.classList.toggle('no-edges', !prefs.edges); }
 
 const COMMANDS = {
   new: () => openStart(),
@@ -1053,6 +1112,8 @@ const COMMANDS = {
   'toggle-grid': () => { prefs.grid = !prefs.grid; savePrefs(); applyView(); },
   'toggle-docs': () => { prefs.docs = !prefs.docs; savePrefs(); render(); toast(prefs.docs ? 'Popisy z komentářů zobrazeny' : 'Popisy z komentářů skryty'); },
   'expand-level': () => expandLevel(),
+  'expand-all': () => expandAll(),
+  'toggle-edges': () => { prefs.edges = !prefs.edges; savePrefs(); applyEdges(); toast(prefs.edges ? 'Spojnice zobrazeny' : 'Spojnice skryty: u vybraného nebo najetého prvku zůstávají vidět'); },
   'collapse-all': () => { expanded = new Set(); render(); zoomToFit(); },
   'auto-expand': () => { autoExpand(); render(); zoomToFit(); },
   'reset-layout': () => { const had = offsets.size; offsets = new Map(); render(); toast(had ? 'Ruční posuny zrušeny' : 'Nic nebylo ručně posunuto'); },
@@ -1061,8 +1122,9 @@ const COMMANDS = {
 };
 function run(cmd) { closeMenus(); COMMANDS[cmd]?.(); syncChecks(); }
 function syncChecks() {
-  const on = { 'toggle-tests': prefs.tests, 'toggle-ext': prefs.ext, 'toggle-isolated': showIsolated(), 'toggle-grid': prefs.grid, 'toggle-docs': prefs.docs, 'mode-deps': !CALLS(), 'mode-calls': CALLS() };
+  const on = { 'toggle-tests': prefs.tests, 'toggle-ext': prefs.ext, 'toggle-isolated': showIsolated(), 'toggle-grid': prefs.grid, 'toggle-docs': prefs.docs, 'toggle-edges': prefs.edges, 'mode-deps': !CALLS(), 'mode-calls': CALLS() };
   document.body.classList.toggle('mode-calls', CALLS());
+  applyEdges();
   for (const [cmd, v] of Object.entries(on)) $$(`[data-cmd="${cmd}"]`).forEach(b => b.classList.toggle('on', v));
 }
 function setMode(m) {
@@ -1073,22 +1135,18 @@ function setMode(m) {
   const u = new URL(location.href);
   if (m === 'calls') u.searchParams.set('v', 'calls'); else u.searchParams.delete('v');
   history.replaceState(null, '', u);
-  selected = null; hovered = null;
+  hovered = null;
   searchInput.value = '';
-  expanded = new Set();
-  offsets = new Map();
+  // Expansion, hand-made moves and the viewport are shared by both views, so boxes stay in place.
   buildModel();
-  const restored = loadUi();
-  if (!restored) autoExpand();
+  if (selected && (selected.startsWith('e:') || !nodes.has(selected))) selected = null;
   renderRepoCard();
   renderLegend();
   render();
-  if (!restored) zoomToFit();
   syncChecks();
 }
 function rebuild() {
   buildModel();
-  for (const id of [...expanded]) if (!nodes.has(id)) expanded.delete(id);
   if (selected && !selected.startsWith('e:') && !nodes.has(selected)) selected = null;
   render();
 }
@@ -1142,6 +1200,8 @@ document.addEventListener('keydown', ev => {
   else if (ev.key === 'd' || ev.key === 'D') run('toggle-docs');
   else if ((ev.key === 'c' || ev.key === 'C') && selected && nodes.has(selected)) openCode(nodes.get(selected));
   else if ((ev.key === 'e' || ev.key === 'E') && !CALLS()) run('toggle-ext');
+  else if (ev.key === 'l' || ev.key === 'L') run('toggle-edges');
+  else if (ev.key === '}') run('expand-all');
   else if (ev.key === ']') run('expand-level');
   else if (ev.key === '[') run('collapse-all');
   else if (ev.key === 'r' || ev.key === 'R') run('auto-expand');
@@ -1420,7 +1480,7 @@ mm.addEventListener('pointercancel', mmEnd);
 
 /* ---------- Saved UI state per analysis ---------- */
 let uiTimer = 0;
-const uiKey = () => 'cb-ui-' + analysisId + (CALLS() ? '-calls' : '');
+const uiKey = () => 'cb-ui-' + analysisId;   // one state for both views
 function saveUiNow() {
   if (!analysisId || !A) return;
   clearTimeout(uiTimer);
@@ -1435,8 +1495,9 @@ function loadUi() {
   try {
     const s = JSON.parse(localStorage.getItem(uiKey()) || 'null');
     if (!s || s.at !== A.repo?.analyzedAt) return false;
-    expanded = new Set(s.expanded.filter(id => nodes.has(id)));
-    offsets = new Map(Object.entries(s.offsets || {}).filter(([id]) => nodes.has(id)));
+    // ids that only exist in the other view (classes, files without functions) are kept for it
+    expanded = new Set(s.expanded);
+    offsets = new Map(Object.entries(s.offsets || {}));
     view = s.view;
     return true;
   } catch { return false; }
@@ -1465,7 +1526,7 @@ function standaloneSvg() {
   css.push(`text { font-family: ${FONT}; } .toggle-btn { display: none; }`);
   el('style', {}, out).textContent = css.join('\n').replaceAll('var(--accent)', '#0d99ff').replaceAll('var(--font)', FONT);
   el('rect', { x: -PAD, y: -PAD, width: root.w + PAD * 2, height: root.h + PAD * 2, fill: '#ffffff' }, out);
-  for (const layer of [layerGroups, layerEdges, layerNodes]) {
+  for (const layer of prefs.edges ? [layerGroups, layerEdges, layerNodes] : [layerGroups, layerNodes]) {
     const c = layer.cloneNode(true);
     c.querySelectorAll('.hl, .hl-in, .hl-out, .selected').forEach(x => x.classList.remove('hl', 'hl-in', 'hl-out', 'selected'));
     c.querySelectorAll('.hit').forEach(x => x.remove());
