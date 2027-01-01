@@ -466,14 +466,13 @@ function layoutAll() {
     const sizes = placeLayered(kids, sib.get(n.id) || new Map());
     if (xr) { xr.rx = 0; xr.ry = sizes.h ? sizes.h + P.isoGap : 0; sizes.w = Math.max(sizes.w, xr.w); sizes.h = xr.ry + xr.h; }
     for (const c of all) { c.bx = c.rx; c.by = c.ry; }
-    n.cw = sizes.w; n.ch = sizes.h;
     fitContainer(n);
   })(root);
   placeAbsolute();
 }
-/** Size of a container from its children's automatic positions plus the hand-made offsets. */
+/** Size of a container from its children's automatic positions plus the hand-made offsets: just wide and tall enough for them. */
 function fitContainer(n) {
-  let W = n.cw, H = n.ch;
+  let W = 0, H = 0;
   for (const c of shownChildren(n)) {
     const o = offsets.get(c.id);
     c.rx = Math.max(0, c.bx + (o?.dx || 0)); c.ry = Math.max(0, c.by + (o?.dy || 0));
@@ -670,9 +669,8 @@ function holdPlaces(prev) {
     const kids = shownChildren(n);
     for (const c of kids) if (isContainer(c)) fit(c);
     const held = kids.filter(c => prev.has(c.id));
-    if (!held.length) { fitContainer(n); return; }
-    n.cw = 0; n.ch = 0;   // the size follows the boxes kept in place, not the fresh layout
     fitContainer(n);
+    if (!held.length) return;
     makeRoom(n, kids, held, prev);
     fitContainer(n);
   })(root);
@@ -714,12 +712,34 @@ function makeRoom(n, kids, held, prev) {
   }
 }
 
+/** Arranges the boxes inside an opened box in a column, a row or a grid, in their current reading order. */
+function arrange(id, how) {
+  const n = nodes.get(id);
+  if (!n || !isContainer(n)) return;
+  const kids = shownChildren(n).filter(c => c.rx !== undefined).sort((a, b) => a.ry - b.ry || a.rx - b.rx);
+  if (!kids.length) return;
+  const GX = P.gapX, GY = 40;
+  const cols = how === 'column' ? 1 : how === 'row' ? kids.length : Math.ceil(Math.sqrt(kids.length));
+  const colW = [], rowH = [];
+  kids.forEach((c, i) => { const col = i % cols, row = Math.floor(i / cols); colW[col] = Math.max(colW[col] || 0, c.w); rowH[row] = Math.max(rowH[row] || 0, c.h); });
+  const colX = [0], rowY = [0];
+  for (let i = 1; i < colW.length; i++) colX[i] = colX[i - 1] + colW[i - 1] + GX;
+  for (let i = 1; i < rowH.length; i++) rowY[i] = rowY[i - 1] + rowH[i - 1] + GY;
+  const prev = snapshot();
+  for (const [i, c] of kids.entries()) {
+    const rx = colX[i % cols], ry = rowY[Math.floor(i / cols)];
+    offsets.set(c.id, { dx: rx - c.bx, dy: ry - c.by }); manual.add(c.id);
+    const p = prev.get(c.id); if (p) { p.rx = rx; p.ry = ry; }
+  }
+  render({ keep: id, stable: prev });   // the box keeps its place; its neighbours make room if it grew
+}
+
 /* ---------- Rendering ---------- */
 function render({ keep, fast, stable } = {}) {
   if (!A) return;
   let anchor = null;
   if (keep && nodes.get(keep)?.x !== undefined) { const n = nodes.get(keep); anchor = { id: keep, x: n.x, y: n.y }; }
-  const prev = stable ? snapshot() : null;
+  const prev = stable ? (stable instanceof Map ? stable : snapshot()) : null;
   if (fast) refitAll();
   else { computeVisible(); layoutAll(); if (prev) holdPlaces(prev); }
   if (anchor && nodes.get(anchor.id)?.x !== undefined) {
@@ -1401,6 +1421,10 @@ function renderInspector() {
   const actions = [];
   if (isFolder(n) && n !== root) actions.push(h('button', { class: 'doc-btn', onclick: () => toggle(n.id) }, isContainer(n) ? 'Sbalit' : 'Rozbalit'));
   if (n.parent && n.parent !== root.id) actions.push(h('button', { class: 'doc-btn', onclick: () => { toggle(n.parent, false); select(n.parent); } }, 'Sbalit nadřazenou'));
+  if (isContainer(n) && n !== root && shownChildren(n).length > 1) actions.push(
+    h('button', { class: 'doc-btn', title: 'Seřadí obsah do sloupce', onclick: () => arrange(n.id, 'column') }, 'Pod sebe'),
+    h('button', { class: 'doc-btn', title: 'Seřadí obsah do řádku', onclick: () => arrange(n.id, 'row') }, 'Vedle sebe'),
+    h('button', { class: 'doc-btn', title: 'Seřadí obsah do mřížky', onclick: () => arrange(n.id, 'grid') }, 'Do mřížky'));
   if (n.kind === 'fn' || n.kind === 'cls' || n.kind === 'file') actions.push(h('button', { class: 'doc-btn', title: 'Zdrojový kód (C)', onclick: () => openCode(n) }, 'Zdrojový kód'));
   if (manual.has(n.id)) actions.push(h('button', { class: 'doc-btn', onclick: () => { offsets.delete(n.id); manual.delete(n.id); render(); } }, 'Vrátit na místo'));
   if (link) actions.push(h('a', { class: 'doc-btn', href: link, target: '_blank', rel: 'noopener' }, 'Otevřít zdroj ↗'));
