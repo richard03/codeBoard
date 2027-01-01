@@ -275,7 +275,7 @@ function an_lang(string $path): ?string {
 
 function an_is_test(string $p): bool {
     return (bool)preg_match('~(^|/)(tests?|__tests__|__mocks__|spec|specs|e2e|testing|test_?data|fixtures|testdata)(/|$)'
-        . '|\.(test|spec|e2e|cy|stories)\.[a-z]+$|_test\.(go|py|rb|exs)$|(^|/)test_[^/]+\.py$|(^|/)conftest\.py$'
+        . '|\.(test|spec|e2e|cy|stories)\.[a-z]+$|_test\.(go|py|rb|exs|[cm]?[jt]sx?)$|(^|/)test_[^/]+\.(py|[cm]?[jt]sx?)$|(^|/)conftest\.py$'
         . '|Tests?\.(java|kt|cs|scala|swift)$|_spec\.rb$|Spec\.(scala|kt|groovy)$~', $p);
 }
 
