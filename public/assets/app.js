@@ -74,6 +74,8 @@ let fileExt = new Map();      // file node id → [{ name, eco }]
 let expanded = new Set();
 /** Positions moved by hand: node id → { dx, dy } relative to the automatic layout, inside the parent. */
 let offsets = new Map();
+/** Boxes the user moved by hand (the rest of `offsets` only holds boxes in place across expanding and collapsing). */
+let manual = new Set();
 let selected = null;          // node id or 'e:<a>|<b>'
 let hovered = null;
 let vis = { edges: [], rep: new Map() };   // what is currently drawn
@@ -635,13 +637,91 @@ function placeLayered(kids, edgeMap) {
   return { w: W, h: Math.max(0, y) };
 }
 
+/* ---------- Keeping boxes in place ---------- */
+/** Where every drawn box is inside its parent, and how big it is. */
+function snapshot() {
+  const out = new Map();
+  if (root?.w === undefined) return out;
+  (function walk(n) {
+    for (const c of shownChildren(n)) {
+      if (c.rx === undefined) continue;
+      out.set(c.id, { rx: c.rx, ry: c.ry, w: c.w, h: c.h });
+      if (isContainer(c)) walk(c);
+    }
+  })(root);
+  return out;
+}
+/**
+ * After a fresh layout, puts the boxes that were already drawn back where they were; a box that grew
+ * pushes only the boxes in its way (those to its right in its row aside, those below it down).
+ */
+function holdPlaces(prev) {
+  (function pin(n) {
+    for (const c of shownChildren(n)) {
+      const p = prev.get(c.id);
+      if (p) {
+        const o = { dx: p.rx - c.bx, dy: p.ry - c.by };
+        if (Math.abs(o.dx) < 0.5 && Math.abs(o.dy) < 0.5 && !manual.has(c.id)) offsets.delete(c.id); else offsets.set(c.id, o);
+      }
+      if (isContainer(c)) pin(c);
+    }
+  })(root);
+  (function fit(n) {
+    const kids = shownChildren(n);
+    for (const c of kids) if (isContainer(c)) fit(c);
+    const held = kids.filter(c => prev.has(c.id));
+    if (!held.length) { fitContainer(n); return; }
+    n.cw = 0; n.ch = 0;   // the size follows the boxes kept in place, not the fresh layout
+    fitContainer(n);
+    makeRoom(n, kids, held, prev);
+    fitContainer(n);
+  })(root);
+  placeAbsolute();
+}
+function makeRoom(n, kids, held, prev) {
+  const moved = new Set();
+  const shift = (s, dx, dy) => {
+    const o = offsets.get(s.id) || { dx: 0, dy: 0 };
+    offsets.set(s.id, { dx: o.dx + dx, dy: o.dy + dy });
+    s.rx += dx; s.ry += dy; moved.add(s);
+  };
+  const grown = held.filter(c => { const p = prev.get(c.id); return c.w > p.w + 0.5 || c.h > p.h + 0.5; })
+    .sort((a, b) => a.ry - b.ry || a.rx - b.rx);
+  for (const c of grown) {
+    const p = prev.get(c.id), dw = c.w - p.w, dh = c.h - p.h;
+    moved.add(c);
+    const others = held.filter(s => s !== c);
+    if (dw > 0.5) for (const s of others) if (s.rx >= c.rx + p.w - 1 && s.ry < c.ry + p.h && s.ry + s.h > c.ry) shift(s, dw, 0);
+    if (dh > 0.5) for (const s of others) if (s.ry >= c.ry + p.h - 1 && s.rx < c.rx + c.w && s.rx + s.w > c.rx) shift(s, 0, dh);
+  }
+  // boxes that were not drawn before go below the ones kept in place
+  const fresh = kids.filter(c => !prev.has(c.id));
+  if (fresh.length) {
+    const y0 = Math.max(0, ...held.map(c => c.ry + c.h)) + P.gapY, by0 = Math.min(...fresh.map(c => c.by)), bx0 = Math.min(...fresh.map(c => c.bx));
+    for (const c of fresh) { offsets.set(c.id, { dx: -bx0, dy: y0 - by0 }); c.rx = c.bx - bx0; c.ry = c.by + y0 - by0; moved.add(c); }
+  }
+  if (!moved.size) return;
+  // what still overlaps after that: the lower box moves down, a box that grew stays
+  const hit = (a, b) => a.rx < b.rx + b.w && b.rx < a.rx + a.w && a.ry < b.ry + b.h && b.ry < a.ry + a.h;
+  for (let it = 0; it < 300; it++) {
+    let pair = null;
+    for (const m of moved) { for (const s of kids) if (s !== m && hit(m, s)) { pair = [m, s]; break; } if (pair) break; }
+    if (!pair) return;
+    let [a, b] = pair;
+    const ga = grown.includes(a), gb = grown.includes(b);
+    if (ga === gb ? b.ry < a.ry || (b.ry === a.ry && b.rx < a.rx) : gb) [a, b] = [b, a];
+    shift(b, 0, a.ry + a.h + P.gapY / 2 - b.ry);
+  }
+}
+
 /* ---------- Rendering ---------- */
-function render({ keep, fast } = {}) {
+function render({ keep, fast, stable } = {}) {
   if (!A) return;
   let anchor = null;
   if (keep && nodes.get(keep)?.x !== undefined) { const n = nodes.get(keep); anchor = { id: keep, x: n.x, y: n.y }; }
+  const prev = stable ? snapshot() : null;
   if (fast) refitAll();
-  else { computeVisible(); layoutAll(); }
+  else { computeVisible(); layoutAll(); if (prev) holdPlaces(prev); }
   if (anchor && nodes.get(anchor.id)?.x !== undefined) {
     const n = nodes.get(anchor.id);
     view.x += (anchor.x - n.x) * view.k; view.y += (anchor.y - n.y) * view.k;
@@ -979,7 +1059,8 @@ svg.addEventListener('pointerup', ev => {
     if (d.node) {
       cancelAnimationFrame(dragRaf); dragRaf = 0;
       const o = offsets.get(d.node);
-      if (o && Math.abs(o.dx) < 1 && Math.abs(o.dy) < 1) offsets.delete(d.node);
+      if (o && Math.abs(o.dx) < 1 && Math.abs(o.dy) < 1) { offsets.delete(d.node); manual.delete(d.node); }
+      else manual.add(d.node);
       render({ keep: d.node });   // siblings make room for a module that grew; the moved box stays under the cursor
     }
     return;
@@ -1043,7 +1124,7 @@ function toggle(id, open) {
     if (selected && selected !== id && nodes.has(selected) && isAncestor(id, selected)) selected = id;
   }
   if (n.kind === 'extroot' && open && !prefs.ext) prefs.ext = true;
-  render({ keep: id });
+  render({ keep: id, stable: true });
 }
 /** While the source panel is open it follows the selection. */
 function syncCode(id) {
@@ -1119,7 +1200,7 @@ const COMMANDS = {
   'toggle-edges': () => { prefs.edges = !prefs.edges; savePrefs(); applyEdges(); toast(prefs.edges ? 'Spojnice zobrazeny' : 'Spojnice skryty: u vybraného nebo najetého prvku zůstávají vidět'); },
   'collapse-all': () => { expanded = new Set(); render(); zoomToFit(); },
   'auto-expand': () => { autoExpand(); render(); zoomToFit(); },
-  'reset-layout': () => { const had = offsets.size; offsets = new Map(); render(); toast(had ? 'Ruční posuny zrušeny' : 'Nic nebylo ručně posunuto'); },
+  'reset-layout': () => { const had = manual.size; offsets = new Map(); manual = new Set(); render(); toast(had ? 'Ruční posuny zrušeny' : 'Nic nebylo ručně posunuto'); },
   'zoom-fit': () => zoomToFit(),
   'zoom-100': () => zoomCenter(1),
 };
@@ -1321,7 +1402,7 @@ function renderInspector() {
   if (isFolder(n) && n !== root) actions.push(h('button', { class: 'doc-btn', onclick: () => toggle(n.id) }, isContainer(n) ? 'Sbalit' : 'Rozbalit'));
   if (n.parent && n.parent !== root.id) actions.push(h('button', { class: 'doc-btn', onclick: () => { toggle(n.parent, false); select(n.parent); } }, 'Sbalit nadřazenou'));
   if (n.kind === 'fn' || n.kind === 'cls' || n.kind === 'file') actions.push(h('button', { class: 'doc-btn', title: 'Zdrojový kód (C)', onclick: () => openCode(n) }, 'Zdrojový kód'));
-  if (offsets.has(n.id)) actions.push(h('button', { class: 'doc-btn', onclick: () => { offsets.delete(n.id); render(); } }, 'Vrátit na místo'));
+  if (manual.has(n.id)) actions.push(h('button', { class: 'doc-btn', onclick: () => { offsets.delete(n.id); manual.delete(n.id); render(); } }, 'Vrátit na místo'));
   if (link) actions.push(h('a', { class: 'doc-btn', href: link, target: '_blank', rel: 'noopener' }, 'Otevřít zdroj ↗'));
 
   const secs = [];
@@ -1487,7 +1568,7 @@ const uiKey = () => 'cb-ui-' + analysisId;   // one state for both views
 function saveUiNow() {
   if (!analysisId || !A) return;
   clearTimeout(uiTimer);
-  try { localStorage.setItem(uiKey(), JSON.stringify({ expanded: [...expanded], view, offsets: Object.fromEntries(offsets), at: A.repo?.analyzedAt })); } catch { /* quota */ }
+  try { localStorage.setItem(uiKey(), JSON.stringify({ expanded: [...expanded], view, offsets: Object.fromEntries(offsets), manual: [...manual], at: A.repo?.analyzedAt })); } catch { /* quota */ }
 }
 function saveUiLater() {
   if (!analysisId || !A) return;
@@ -1501,6 +1582,7 @@ function loadUi() {
     // ids that only exist in the other view (classes, files without functions) are kept for it
     expanded = new Set(s.expanded);
     offsets = new Map(Object.entries(s.offsets || {}));
+    manual = new Set(s.manual || offsets.keys());   // older saves only had hand-made offsets
     view = s.view;
     return true;
   } catch { return false; }
