@@ -661,13 +661,16 @@ function render({ keep, fast } = {}) {
 }
 
 function roleColor(n) { return ROLES[n.role]?.color || ROLES.none.color; }
+/** Colour marker of a role: external libraries get a dashed outline like their boxes, so they do not look like "Ostatní". */
+const EXT_SWATCH = { background: '#fff', border: '1.5px dashed #71717a', boxSizing: 'border-box' };
+const swatch = (role, color) => role === 'ext' ? EXT_SWATCH : { background: color || ROLES[role]?.color || ROLES.none.color };
 
 function drawGroup(n) {
   const g = el('g', { class: `group depth-${n.depth % 2 ? 'odd' : 'even'}${n.kind === 'extroot' ? ' ext' : ''}${selected === n.id ? ' selected' : ''}`, 'data-id': n.id, transform: `translate(${n.x},${n.y})` }, layerGroups);
   el('rect', { class: 'box', width: n.w, height: n.h, rx: 14 }, g);
   const head = el('g', { class: 'head', 'data-id': n.id }, g);
   el('rect', { class: 'head-bg', width: n.w, height: 36, rx: 14 }, head);
-  el('rect', { x: 14, y: 14, width: 10, height: 10, rx: 3, fill: roleColor(n) }, head);
+  el('rect', n.role === 'ext' ? { x: 14.75, y: 14.75, width: 8.5, height: 8.5, rx: 2.5, fill: '#fff', stroke: '#71717a', 'stroke-width': 1.5, 'stroke-dasharray': '2.5 1.5' } : { x: 14, y: 14, width: 10, height: 10, rx: 3, fill: roleColor(n) }, head);
   const title = el('text', { class: 'title', x: 32, y: 23.5 }, head);
   title.textContent = fitText(n.label, n.w - 150, F_TITLE);
   const t = el('text', { class: 'sub', x: 32 + textW(title.textContent, F_TITLE) + 10, y: 23.5 }, head);
@@ -717,7 +720,7 @@ function drawLeaf(n) {
     // collapsed directory: a little stack of cards
     el('rect', { class: 'stack', x: 5, y: 5, width: n.w, height: n.h, rx: 10 }, g);
     el('rect', { class: 'card', width: n.w, height: n.h, rx: 10 }, g);
-    el('rect', { class: 'stripe', x: 0, y: 10, width: 4, height: n.h - 20, rx: 2, fill: roleColor(n) }, g);
+    if (n.role !== 'ext') el('rect', { class: 'stripe', x: 0, y: 10, width: 4, height: n.h - 20, rx: 2, fill: roleColor(n) }, g);
     const t = el('text', { class: 'title', x: 16, y: 25 }, g);
     t.textContent = fitText(n.label, n.w - 54, F_TITLE);
     const s = el('text', { class: 'sub', x: 16, y: 42 }, g);
@@ -1251,7 +1254,7 @@ function renderTree() {
     for (const n of hits.slice(0, 150)) {
       const where = n.kind === 'fn' ? `${n.path}:${n.line}` : n.path;
       items.push(h('div', { class: 'ti search-hit' + (selected === n.id ? ' selected' : ''), style: { paddingLeft: '8px' }, onclick: () => goTo(n.id) },
-        h('span', { class: 'dot' + (n.kind === 'file' || n.kind === 'fn' ? ' file' : ''), style: { background: n.kind === 'file' || n.kind === 'fn' ? langColor(n.lang) : roleColor(n) } }),
+        h('span', { class: 'dot' + (n.kind === 'file' || n.kind === 'fn' ? ' file' : ''), style: n.kind === 'file' || n.kind === 'fn' ? { background: langColor(n.lang) } : swatch(n.role) }),
         h('span', { class: 'nm' }, (n.cls ? n.cls + '.' : '') + n.label, n._docHit ? h('span', { class: 'path doc-hit' }, n.doc) : where && where !== n.label ? h('span', { class: 'path' }, where) : null)));
     }
     for (const n of hits) delete n._docHit;
@@ -1265,7 +1268,7 @@ function renderTree() {
         const open = folder && expanded.has(c.id);
         items.push(h('div', { class: 'ti' + (open ? ' open' : '') + (selected === c.id ? ' selected' : ''), style: { paddingLeft: (4 + depth * 14) + 'px' }, onclick: ev => { if (ev.target.closest('.chev-btn')) return; goTo(c.id); } },
           folder ? h('span', { class: 'chev-btn', onclick: () => toggle(c.id) }, '›') : h('span', { class: 'chev-btn', style: { visibility: 'hidden' } }),
-          h('span', { class: 'dot' + (c.kind === 'file' ? ' file' : ''), style: { background: c.kind === 'file' ? langColor(c.lang) : roleColor(c) } }),
+          h('span', { class: 'dot' + (c.kind === 'file' ? ' file' : ''), style: c.kind === 'file' ? { background: langColor(c.lang) } : swatch(c.role) }),
           h('span', { class: 'nm', title: c.path || c.label }, c.label),
           h('span', { class: 'ct' }, c.kind === 'fn' ? '' : c.kind === 'cls' || (CALLS() && c.kind === 'file') ? fmt(c.fns) : c.kind === 'file' ? fmt(c.lines) : c.kind === 'extroot' ? c.children.length : c.kind === 'ext' ? '' : fmt(CALLS() ? c.fns : c.files))));
         if (open) walk(c, depth + 1);
@@ -1284,7 +1287,7 @@ searchInput.addEventListener('keydown', ev => {
 
 function renderLegend() {
   const used = new Set([...nodes.values()].map(n => n.role));
-  const lg = Object.entries(ROLES).filter(([k]) => used.has(k)).map(([, r]) => h('span', { class: 'lg' }, h('i', { style: { background: r.color } }), r.name));
+  const lg = Object.entries(ROLES).filter(([k]) => used.has(k)).map(([k, r]) => h('span', { class: 'lg' }, h('i', { style: swatch(k) }), r.name));
   const line = (stroke, dash, text) => {
     const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 26 10');
     el('path', { d: 'M1,5 H19', stroke, 'stroke-width': 1.6, 'stroke-dasharray': dash || null, fill: 'none' }, s);
@@ -1364,21 +1367,21 @@ function renderInspector() {
   if (n.kind === 'file' && !CALLS()) {
     const imp = leafEdges.filter(e => e.a === n.id && !e.b.startsWith('x:'));
     if (imp.length) secs.push(h('div', { class: 'in-sec' }, h('h4', {}, 'Importuje soubory', h('span', { class: 'n' }, imp.length)),
-      h('div', { class: 'in-list' }, imp.slice(0, 40).map(e => { const t = nodes.get(e.b); return h('div', { class: 'in-item', onclick: () => goTo(t.id) }, h('span', { class: 'dot', style: { background: t.kind === 'file' ? langColor(t.lang) : roleColor(t) } }), h('span', { class: 'nm mono', title: t.path }, t.path || t.label)); }))));
+      h('div', { class: 'in-list' }, imp.slice(0, 40).map(e => { const t = nodes.get(e.b); return h('div', { class: 'in-item', onclick: () => goTo(t.id) }, h('span', { class: 'dot', style: t.kind === 'file' ? { background: langColor(t.lang) } : swatch(t.role) }), h('span', { class: 'nm mono', title: t.path }, t.path || t.label)); }))));
   }
   if (n.kind !== 'ext' && n.kind !== 'extroot' && !CALLS()) {
     const ext = new Map();
     (function walk(x) { if (x.kind === 'file') for (const p of fileExt.get(x.id) || []) { const k = p.eco + ':' + p.name; ext.set(k, { p, c: (ext.get(k)?.c || 0) + 1 }); } for (const c of x.children) if (c.kind !== 'extroot') walk(c); })(n);
     const list = [...ext.values()].sort((a, b) => b.c - a.c);
-    if (list.length) secs.push(h('div', { class: 'in-sec' }, h('h4', {}, 'Externí knihovny', h('span', { class: 'n' }, list.length)),
+    if (list.length) secs.push(h('div', { class: 'in-sec' }, h('h4', {}, 'Používá externí knihovny', h('span', { class: 'n' }, list.length)),
       h('div', { class: 'in-list' }, list.slice(0, 25).map(({ p, c }) => h('div', { class: 'in-item', onclick: () => { const id = `x:${p.eco}:${p.name}`; if (nodes.has(id)) goTo(id); } },
-        h('span', { class: 'dot', style: { background: '#d4d4d8' } }), h('span', { class: 'nm' }, p.name, h('small', {}, p.eco)), h('span', { class: 'ct' }, n.kind === 'file' ? '' : c)))),
+        h('span', { class: 'dot', style: EXT_SWATCH }), h('span', { class: 'nm' }, p.name, h('small', {}, p.eco)), h('span', { class: 'ct' }, n.kind === 'file' ? '' : c)))),
       list.length > 25 ? h('div', { class: 'in-more' }, `… a dalších ${list.length - 25}`) : null));
   }
   inspector.replaceChildren(
     h('div', { class: 'in-head' },
       h('button', { class: 'in-close', title: 'Zavřít (Esc)', onclick: () => select(null) }, '×'),
-      h('div', { class: 'in-kind' }, h('i', { style: { background: roleColor(n) } }), kind),
+      h('div', { class: 'in-kind' }, h('i', { style: swatch(n.role) }), kind),
       h('div', { class: 'in-title' }, n.label),
       n.path && n.path !== n.label ? h('div', { class: 'in-path' }, n.kind === 'fn' ? `${n.path}:${n.line}` : n.path) : null,
       actions.length ? h('div', { class: 'in-actions' }, actions) : null),
@@ -1391,7 +1394,7 @@ function depSection(title, color, map, empty) {
     list.length ? h('div', { class: 'in-list' }, list.slice(0, 40).map(([id, c]) => {
       const t = nodes.get(id);
       return h('div', { class: 'in-item', onclick: () => goTo(id), onmouseenter: () => { hovered = id; applyFocus(); }, onmouseleave: () => { hovered = null; applyFocus(); } },
-        h('span', { class: 'dot', style: { background: t.kind === 'file' ? langColor(t.lang) : roleColor(t) } }),
+        h('span', { class: 'dot', style: t.kind === 'file' ? { background: langColor(t.lang) } : swatch(t.role) }),
         h('span', { class: 'nm', title: t.path || t.label }, t.label), h('span', { class: 'ct' }, c));
     })) : h('div', { class: 'in-empty' }, empty),
     list.length > 40 ? h('div', { class: 'in-more' }, `… a dalších ${list.length - 40}`) : null);
